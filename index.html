@@ -432,6 +432,7 @@ body:not(.v-items) #items{display:none}
     </div>
     <p class="mut" style="font-size:13px;margin-top:-6px">The passcode is kept only until this tab closes. The relay address and defaults are kept on this computer.</p>
     <div class="irow"><button id="iCheck">Check connection</button><button id="iUsers">Load labour users from Factory</button><button id="iForget">Clear saved products</button></div>
+    <div class="msg" id="iSetMsg" role="status"></div>
     <div class="ulist mut" id="iUserList"></div>
   </details>
   <datalist id="iProds"></datalist>
@@ -449,6 +450,7 @@ const store = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } ca
 const load = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k) || 'null'); return v == null ? d : v; } catch (e) { return d; } };
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : 'x' + Date.now() + Math.random().toString(16).slice(2));
 const msg = (t, bad) => { $('iMsg').textContent = t; $('iMsg').className = 'msg' + (bad ? ' bad' : ''); };
+const setMsg = (t, bad) => { $('iSetMsg').textContent = t; $('iSetMsg').className = 'msg' + (bad ? ' bad' : ''); };
 
 // ---------- tabs ----------
 const tabs = document.querySelectorAll('.tabs button');
@@ -488,8 +490,8 @@ $('iForget').onclick = () => { if (confirm('Forget the ' + PRODS.length + ' save
 
 // ---------- relay ----------
 async function relay(method, path, body) {
-  if (!CFG.relay) { $('iSetD').open = true; throw new Error('Enter the relay address in "Factory connection and defaults" below.'); }
-  const pc = $('iPass').value; if (!pc) { $('iSetD').open = true; throw new Error('Enter the shop passcode in "Factory connection and defaults" below.'); }
+  if (!CFG.relay) { $('iSetD').open = true; throw new Error('Enter the relay address under "Factory connection and defaults".'); }
+  const pc = $('iPass').value; if (!pc) { $('iSetD').open = true; throw new Error('Enter the shop passcode under "Factory connection and defaults".'); }
   const o = {method, headers: {'X-Relay-Passcode': pc}};
   if (body != null) { o.headers['Content-Type'] = 'application/json'; o.body = JSON.stringify(body); }
   let r;
@@ -504,14 +506,15 @@ async function relay(method, path, body) {
   return d;
 }
 const listOf = d => { if (Array.isArray(d)) return d; for (const k in d) if (Array.isArray(d[k])) return d[k]; return []; };
-$('iCheck').onclick = async () => { try { const d = await relay('GET', '/v1/company'); const c = d.company || d; msg('Connected to ' + (c.name || c.companyName || c.tradingName || 'Factory') + '.'); } catch (e) { msg(e.message, true); } };
+$('iCheck').onclick = async () => { setMsg('Checking...'); try { const d = await relay('GET', '/v1/company'); const c = d.company || d; setMsg('Connected to ' + (c.name || c.companyName || c.tradingName || 'Factory') + '. Writes to Factory depend on ALLOW_WRITES in the relay.'); } catch (e) { setMsg(e.message, true); } };
 $('iUsers').onclick = async () => {
+  setMsg('Loading users...');
   try {
     const us = listOf(await relay('GET', '/v1/users')).map(u => ({id: u.userId || u.id, name: (u.name || [u.firstName, u.lastName].filter(Boolean).join(' ')).trim()})).filter(u => u.id && u.name);
     if (!us.length) throw new Error('Factory returned no users.');
     us.sort((a, b) => (/labour|cutting/i.test(b.name) - /labour|cutting/i.test(a.name)) || a.name.localeCompare(b.name));
-    USERS = us; store('cwf-kit-users', USERS); renderUsers(); renderKits(); msg('Loaded ' + us.length + ' users.');
-  } catch (e) { msg(e.message, true); }
+    USERS = us; store('cwf-kit-users', USERS); renderUsers(); renderKits(); setMsg('Loaded ' + us.length + ' users.');
+  } catch (e) { setMsg(e.message, true); }
 };
 
 // ---------- job ----------
