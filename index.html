@@ -231,14 +231,16 @@ function KIT_CORE() {
     const r = (ab + D / 2n) / D;
     return Number(neg ? -r : r);
   }
-  function unitMicros(cost, markup) {
+  // markup is a percentage, or a dollar amount added to cost when fixed is true
+  function unitMicros(cost, markup, fixed) {
     const c = micros(cost), m = num(markup);
+    if (fixed) return Math.round((c + micros(m)) / 100) * 100;
     return Math.round(c * (100 + m) / 100 / 100) * 100;     // 4 dp
   }
   function line(comp, kitQty) {
     const base = q4(comp.perKit);
     const qty = Math.round(base * num(kitQty));              // ten-thousandths
-    const unit = unitMicros(comp.cost, comp.markup);
+    const unit = unitMicros(comp.cost, comp.markup, comp.markupFixed);
     const total = mulDiv(unit, qty, 10000 * 10000) * 10000;  // micros, to the cent
     return {base, qty, unit, total, cost: micros(comp.cost)};
   }
@@ -270,7 +272,7 @@ function KIT_CORE() {
       totalPrice: money(L.total, cur),
       cost: money(L.cost, cur),
       markup: String(num(comp.markup)),
-      markupIsPercentage: true,
+      markupIsPercentage: !comp.markupFixed,
       pricingStrategy: 'PRICING_STRATEGY_BASIC_QUANTITIES'
     };
     if (kind === 'catalogue') { c.productId = comp.productId; if (comp.productRowId) c.productRowId = comp.productRowId; }
@@ -313,9 +315,8 @@ function KIT_CORE() {
       const kit = {id: 'k' + i, item: firstLine(k.productName), text: k.productName || '', qty: num(P.quantity), components: [], src: {total: m$(P.totalPrice), unit: m$(P.unitPrice)}};
       (k.components || []).forEach(c => {
         const kind = c.productType === TYPE.labour ? 'labour' : c.productType === TYPE.catalogue ? 'catalogue' : 'oneoff';
-        let markup = num(c.markup);
-        if (c.markupIsPercentage === false && markup) { warn.push(k.productName.split('\n')[0] + ': "' + c.productName + '" has a dollar markup, changed to a percentage.'); markup = m$(c.cost) ? markup / m$(c.cost) * 100 : 0; }
-        const comp = {kind, name: String(c.productName || '').trim(), perKit: num(c.baseQuantity), cost: m$(c.cost) / 1e6, markup, from: 'manual'};
+        const comp = {kind, name: String(c.productName || '').trim(), perKit: num(c.baseQuantity), cost: m$(c.cost) / 1e6, markup: num(c.markup), from: 'manual'};
+        if (c.markupIsPercentage === false) comp.markupFixed = true;
         if (kind === 'catalogue') { comp.productId = c.productId; comp.productRowId = c.productRowId; const d = (c.attributes || []).find(a => a.name === 'Description'); if (d && d.value) comp.detail = d.value; }
         if (kind === 'labour') comp.userId = c.labourUserId;
         comp.src = {total: m$(c.totalPrice), unit: m$(c.unitPrice), qty: num(c.quantity)};
@@ -347,7 +348,7 @@ function KIT_CORE() {
     return {bad, lines, total};
   }
 
-  return {line, kitPrice, jobPrice, unitMicros, factoryLine, factoryQuote, fromFactory, compare, firstLine, DISPLAY_ALL, HIDE_ON_QUOTE};
+  return {line, kitPrice, jobPrice, unitMicros, num, factoryLine, factoryQuote, fromFactory, compare, firstLine, DISPLAY_ALL, HIDE_ON_QUOTE};
 }
 if (typeof module !== 'undefined') module.exports = KIT_CORE;
 </script>
@@ -396,6 +397,11 @@ body:not(.v-items) #items{display:none}
 .iset .set label{grid-column:span 1}
 .iset .wide{grid-column:1/-1}
 .ulist{font-size:14px;margin:6px 0}
+#iPick{position:absolute;z-index:20;background:var(--bg);border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.18);max-height:340px;overflow:auto;min-width:320px}
+#iPick button{display:block;width:100%;text-align:left;border:0;border-radius:0;border-bottom:1px solid var(--line);min-height:0;padding:7px 10px;font-size:14px;background:none}
+#iPick button.on,#iPick button:hover{background:var(--zone)}
+#iPick small{display:block;color:var(--mut);font-size:12px}
+#iPick p{margin:0;padding:8px 10px;font-size:13px;color:var(--mut)}
 </style>
 <section id="items" aria-label="Items">
   <div class="ihead">
@@ -413,6 +419,7 @@ body:not(.v-items) #items{display:none}
     <button id="iSave">Save job</button>
     <input id="iOpenFile" type="file" accept=".json" hidden>
     <span class="mut" style="margin-left:8px">Copy kits from Factory quote #</span><input id="iCopyNo" style="width:90px" placeholder="287"><button id="iCopy">Copy</button>
+    <button id="iRefresh">Update prices from Factory</button>
     <span id="iFq"></span>
   </div>
   <div id="kits"></div>
@@ -431,11 +438,12 @@ body:not(.v-items) #items{display:none}
       <label>Labour markup %<input id="iMkLab" type="number" step="any"></label>
     </div>
     <p class="mut" style="font-size:13px;margin-top:-6px">The passcode is kept only until this tab closes. The relay address and defaults are kept on this computer.</p>
-    <div class="irow"><button id="iCheck">Check connection</button><button id="iUsers">Load labour users from Factory</button><button id="iForget">Clear saved products</button></div>
+    <div class="irow"><button id="iCheck">Check connection</button><button id="iSync">Sync catalogue and labour from Factory</button></div>
     <div class="msg" id="iSetMsg" role="status"></div>
+    <div class="ulist mut" id="iCatInfo"></div>
     <div class="ulist mut" id="iUserList"></div>
   </details>
-  <datalist id="iProds"></datalist>
+  <div id="iPick" hidden></div>
 </section>
 <script>
 {
@@ -466,7 +474,10 @@ const DEF = {relay: '', test: true, mkMat: 35, labCost: 55, mkLab: 105};
 const CFG = Object.assign({}, DEF, load('cwf-kit-cfg', {}));
 const FALLBACK_USERS = [{id: 'user_268da4ymjsg008000000000403', name: 'Laser Cutting'}, {id: 'user_268da4ymjsg008000000000405', name: 'Workshop Labour'}];
 let USERS = load('cwf-kit-users', FALLBACK_USERS);
-let PRODS = load('cwf-kit-products', []);   // catalogue products seen so far: {name, detail, productId, productRowId, cost, markup}
+// Catalogue rows from Factory (one per priced variant), plus any seen in copied quotes:
+// {productId, productRowId, name, detail, cat, thick, cost, markup, fixed, price (micros), lengthM, strat}
+let PRODS = load('cwf-kit-products', []);
+let CAT_AT = load('cwf-kit-cat-at', null);
 function saveCfg() { store('cwf-kit-cfg', CFG); }
 $('iRelay').value = CFG.relay; $('iTest').checked = CFG.test; $('iMkMat').value = CFG.mkMat; $('iLabCost').value = CFG.labCost; $('iMkLab').value = CFG.mkLab;
 try { $('iPass').value = sessionStorage.getItem('cwf-relay-pc') || ''; } catch (e) {}
@@ -475,18 +486,41 @@ $('iPass').onchange = () => { try { sessionStorage.setItem('cwf-relay-pc', $('iP
 $('iTest').onchange = () => { CFG.test = $('iTest').checked; saveCfg(); };
 [['iMkMat', 'mkMat'], ['iLabCost', 'labCost'], ['iMkLab', 'mkLab']].forEach(([id, k]) => $(id).onchange = () => { CFG[k] = Number($(id).value) || 0; saveCfg(); });
 
+const rate = u => u.cost > 0 && u.charge > 0 ? {cost: u.cost, markup: Math.round((u.charge / u.cost - 1) * 1e6) / 1e4} : null;
+const dollars = m => m && m.amountMicros != null ? Number(m.amountMicros) / 1e6 : 0;
 function renderUsers() {
-  $('iUserList').textContent = 'Labour users: ' + USERS.map(u => u.name).join(', ') + (USERS === FALLBACK_USERS || USERS.length <= 2 ? '. Load from Factory to get the rest.' : '.');
+  $('iUserList').textContent = 'Labour users: ' + USERS.map(u => u.name + (rate(u) ? ' ($' + u.cost + '/h cost, $' + u.charge + '/h charged)' : '')).join(', ') + (USERS.length <= 2 ? '. Sync from Factory to get the rest.' : '.') +
+    ' Users without both rates in Factory use the defaults above.';
 }
-function renderProds() { $('iProds').innerHTML = PRODS.map(p => `<option value="${esc(prodLabel(p))}">`).join(''); }
+function renderProds() {
+  const n = new Set(PRODS.map(p => p.productId)).size;
+  $('iCatInfo').textContent = CAT_AT ? 'Catalogue: ' + n + ' products, ' + PRODS.length + ' priced rows, synced ' + new Date(CAT_AT).toLocaleString('en-AU', {dateStyle: 'medium', timeStyle: 'short'}) + '.'
+    : 'Catalogue not synced yet' + (PRODS.length ? ' (' + PRODS.length + ' products remembered from copied quotes)' : '') + '.';
+}
 const prodLabel = p => p.name + (p.detail ? ' · ' + p.detail : '');
+const sameRow = (a, b) => a.productRowId ? a.productRowId === b.productRowId : a.productId === b.productId;
 function rememberProd(c) {
-  if (!c.productId) return;
-  const p = {name: c.name, detail: c.detail || '', productId: c.productId, productRowId: c.productRowId || '', cost: c.cost, markup: c.markup};
-  const i = PRODS.findIndex(x => x.productRowId ? x.productRowId === p.productRowId : x.productId === p.productId);
-  if (i >= 0) PRODS[i] = p; else PRODS.push(p);
+  if (!c.productId || PRODS.some(x => sameRow(x, c))) return;
+  PRODS.push({name: c.name, detail: c.detail || '', productId: c.productId, productRowId: c.productRowId || '', cost: c.cost, markup: c.markup, fixed: !!c.markupFixed});
 }
-$('iForget').onclick = () => { if (confirm('Forget the ' + PRODS.length + ' saved products? Kits already in jobs keep theirs.')) { PRODS = []; store('cwf-kit-products', PRODS); renderProds(); } };
+// "7.5M", "6000mm", "6.5 m", "8000" -> metres
+function lengthOf(v) {
+  const m = String(v || '').replace(',', '.').match(/([\d.]+)\s*(mm|m)?/i); if (!m) return null;
+  let n = Number(m[1]); if (!(n > 0)) return null;
+  if ((m[2] || '').toLowerCase() === 'mm' || (!m[2] && n > 100)) n = n / 1000;
+  return Math.round(n * 1000) / 1000;
+}
+function rowOf(prod, r) {
+  const attrs = (r.attributes || []).filter(a => a && a.value);
+  const desc = attrs.find(a => /^description$/i.test(a.name));
+  const len = attrs.find(a => /length/i.test(a.name));
+  let detail = desc ? desc.value : attrs.map(a => a.value).join(' ');
+  if (r.thickness && detail.indexOf(r.thickness) < 0) detail = (detail + ' ' + r.thickness).trim();
+  const o = {productId: prod.productId, productRowId: r.productRowId || '', name: prod.name || '', detail, cat: prod.categoryName || '', thick: r.thickness || '',
+    cost: dollars(r.cost), markup: K.num(r.markup), fixed: r.markupIsPercentage === false, price: r.markedUpPrice && r.markedUpPrice.amountMicros != null ? Number(r.markedUpPrice.amountMicros) : null, strat: prod.pricingStrategy || ''};
+  const L = len && lengthOf(len.value); if (L) o.lengthM = L;
+  return o;
+}
 
 // ---------- relay ----------
 async function relay(method, path, body) {
@@ -507,14 +541,53 @@ async function relay(method, path, body) {
 }
 const listOf = d => { if (Array.isArray(d)) return d; for (const k in d) if (Array.isArray(d[k])) return d[k]; return []; };
 $('iCheck').onclick = async () => { setMsg('Checking...'); try { const d = await relay('GET', '/v1/company'); const c = d.company || d; setMsg('Connected to ' + (c.name || c.companyName || c.tradingName || 'Factory') + '. Writes to Factory depend on ALLOW_WRITES in the relay.'); } catch (e) { setMsg(e.message, true); } };
-$('iUsers').onclick = async () => {
-  setMsg('Loading users...');
+async function allPages(path, key) {
+  let out = [], tok = '', n = 0;
+  do {
+    const d = await relay('GET', path + (path.indexOf('?') < 0 ? '?' : '&') + 'pageSize=200' + (tok ? '&pageToken=' + encodeURIComponent(tok) : ''));
+    out = out.concat(d[key] || listOf(d)); tok = d.nextPageToken || '';
+  } while (tok && ++n < 200);
+  return out;
+}
+async function syncUsers() {
+  const us = (await allPages('/v1/users', 'users')).map(u => ({id: u.userId || u.id, name: (u.name || [u.firstName, u.lastName].filter(Boolean).join(' ')).trim(), cost: dollars(u.hourlyRateCost), charge: dollars(u.hourlyRateCharged)})).filter(u => u.id && u.name);
+  if (!us.length) throw new Error('Factory returned no users.');
+  us.sort((a, b) => (/labour|cutting/i.test(b.name) - /labour|cutting/i.test(a.name)) || a.name.localeCompare(b.name));
+  USERS = us; store('cwf-kit-users', USERS); renderUsers();
+  return us.length;
+}
+async function syncCatalogue(progress) {
+  const list = await allPages('/v1/catalogue/products', 'products');
+  const rows = [], failed = [];
+  let i = 0, done = 0;
+  async function worker() {
+    while (i < list.length) {
+      const p = list[i++];
+      try { const d = await relay('GET', '/v1/catalogue/products/' + encodeURIComponent(p.productId)); const prod = d.product || d; (prod.rows || []).forEach(r => rows.push(rowOf(prod, r))); }
+      catch (e) { if (e.status === 401 || e.status === 403) throw e; failed.push(p.name || p.productId); }
+      progress(++done, list.length);
+    }
+  }
+  await Promise.all([worker(), worker(), worker(), worker()]);
+  rows.sort((a, b) => a.name.localeCompare(b.name) || a.detail.localeCompare(b.detail, undefined, {numeric: true}));
+  const off = rows.filter(r => r.price != null && r.price > 0 && K.unitMicros(r.cost, r.markup, r.fixed) !== r.price);
+  return {products: list.length, rows, failed, off};
+}
+$('iSync').onclick = async () => {
+  $('iSync').disabled = true;
   try {
-    const us = listOf(await relay('GET', '/v1/users')).map(u => ({id: u.userId || u.id, name: (u.name || [u.firstName, u.lastName].filter(Boolean).join(' ')).trim()})).filter(u => u.id && u.name);
-    if (!us.length) throw new Error('Factory returned no users.');
-    us.sort((a, b) => (/labour|cutting/i.test(b.name) - /labour|cutting/i.test(a.name)) || a.name.localeCompare(b.name));
-    USERS = us; store('cwf-kit-users', USERS); renderUsers(); renderKits(); setMsg('Loaded ' + us.length + ' users.');
+    setMsg('Reading labour users...');
+    const nu = await syncUsers();
+    setMsg('Reading the catalogue...');
+    const r = await syncCatalogue((d, n) => setMsg('Reading the catalogue: ' + d + ' of ' + n + ' products...'));
+    PRODS = r.rows; CAT_AT = new Date().toISOString();
+    let kept = true; try { localStorage.setItem('cwf-kit-products', JSON.stringify(PRODS)); store('cwf-kit-cat-at', CAT_AT); } catch (e) { kept = false; }
+    renderProds(); renderKits();
+    setMsg((kept ? '' : 'The catalogue is too big to keep on this computer, so it will need syncing again after a reload. ') + 'Synced ' + nu + ' users and ' + r.products + ' products (' + r.rows.length + ' priced rows).' +
+      (r.off.length ? ' ' + r.off.length + ' row(s) have a Factory sell price that differs from cost + markup, for example ' + r.off.slice(0, 3).map(x => prodLabel(x) + ' ($' + (x.price / 1e6) + ' in Factory, $' + (K.unitMicros(x.cost, x.markup, x.fixed) / 1e6) + ' from cost + markup)').join('; ') + '. Kits use cost + markup, as Factory does for kit lines.' : ' Every row\'s sell price equals cost + markup.') +
+      (r.failed.length ? ' Could not read: ' + r.failed.slice(0, 5).join(', ') + (r.failed.length > 5 ? ' and ' + (r.failed.length - 5) + ' more' : '') + '.' : ''), r.failed.length > 0);
   } catch (e) { setMsg(e.message, true); }
+  $('iSync').disabled = false;
 };
 
 // ---------- job ----------
@@ -523,10 +596,16 @@ let J = load('cwf-kit-job', null) || blankJob();
 const autosave = () => store('cwf-kit-job', J);
 const newKit = () => ({id: uid(), item: '', text: '', qty: 1, components: []});
 function newComp(kind) {
-  if (kind === 'labour') { const u = USERS.find(u => /workshop/i.test(u.name)) || USERS[0] || {}; return {kind, name: u.name || '', userId: u.id || '', perKit: 1, cost: CFG.labCost, markup: CFG.mkLab, from: 'manual'}; }
+  if (kind === 'labour') { const u = USERS.find(u => /workshop/i.test(u.name)) || USERS[0] || {}; return Object.assign({kind, name: u.name || '', userId: u.id || '', perKit: 1}, labourRate(u), {from: 'manual'}); }
   return {kind, name: '', perKit: 1, cost: 0, markup: CFG.mkMat, from: 'manual'};
 }
 
+const labourRate = u => rate(u || {}) || {cost: CFG.labCost, markup: CFG.mkLab};
+function applyRow(c, p) {
+  Object.assign(c, {name: p.name, detail: p.detail, productId: p.productId, productRowId: p.productRowId, cost: p.cost, markup: p.markup});
+  if (p.fixed) c.markupFixed = true; else delete c.markupFixed;
+  if (p.lengthM) c.lengthM = p.lengthM; else delete c.lengthM;
+}
 function renderHead() {
   $('iJob').value = J.job || '';
   const c = J.customer;
@@ -554,8 +633,8 @@ function compRow(k, c, ci) {
     const us = USERS.some(u => u.id === c.userId) ? USERS : USERS.concat([{id: c.userId, name: c.name || c.userId}]);
     nameCell = `<select data-f="user">${us.map(u => `<option value="${esc(u.id)}"${u.id === c.userId ? ' selected' : ''}>${esc(u.name)}</option>`).join('')}</select>`;
   } else if (kind === 'catalogue') {
-    nameCell = `<input data-f="prod" list="iProds" value="${esc(c.productId ? prodLabel(c) : c.name)}" placeholder="Product">` +
-      (c.productId ? '' : `<small class="bad">Not linked to a Factory product yet: goes as a one-off line</small>`);
+    nameCell = `<input data-f="prod" autocomplete="off" value="${esc(c.productId ? prodLabel(c) : c.name)}" placeholder="Search the catalogue, e.g. EA 40x40">` +
+      (c.productId ? (c.lengthM ? `<small>${c.lengthM} m lengths</small>` : '') : `<small class="bad">Not linked to a Factory product yet: goes as a one-off line</small>`);
   } else nameCell = `<input data-f="name" value="${esc(c.name)}" placeholder="e.g. Hot dip galv, Delivery">`;
   return `<tr data-c="${ci}">
     <td><select class="w-t" data-f="kind"><option value="catalogue"${kind === 'catalogue' ? ' selected' : ''}>Product</option><option value="labour"${kind === 'labour' ? ' selected' : ''}>Labour h</option><option value="oneoff"${kind === 'oneoff' ? ' selected' : ''}>One-off</option></select></td>
@@ -563,7 +642,7 @@ function compRow(k, c, ci) {
     <td><input class="w-q" data-f="perKit" type="number" step="any" min="0" value="${esc(c.perKit)}"></td>
     <td class="num" data-o="qty"></td>
     <td><input class="w-c" data-f="cost" type="number" step="any" value="${esc(c.cost)}"></td>
-    <td><input class="w-m" data-f="markup" type="number" step="any" value="${esc(c.markup)}"></td>
+    <td><input class="w-m" data-f="markup" type="number" step="any" value="${esc(c.markup)}" title="${c.markupFixed ? 'Dollars added to cost' : 'Percent of cost'}">${c.markupFixed ? '<small>$ added</small>' : ''}</td>
     <td class="num" data-o="unit"></td>
     <td class="num" data-o="total"></td>
     <td><button class="x" data-a="delc" title="Remove line" aria-label="Remove line">×</button></td></tr>`;
@@ -617,9 +696,8 @@ $('kits').addEventListener('input', e => {
     if (f === 'perKit' || f === 'cost' || f === 'markup') c[f] = t.value === '' ? 0 : Number(t.value);
     if (f === 'name') c.name = t.value;
     if (f === 'prod') {
-      const p = PRODS.find(p => prodLabel(p) === t.value);
-      if (p) { Object.assign(c, {name: p.name, detail: p.detail, productId: p.productId, productRowId: p.productRowId, cost: p.cost, markup: p.markup}); autosave(); renderKits(); return; }
-      c.name = t.value; if (c.productId) { delete c.productId; delete c.productRowId; delete c.detail; }
+      c.name = t.value; if (c.productId) { delete c.productId; delete c.productRowId; delete c.detail; delete c.lengthM; delete c.markupFixed; }
+      showPick(t, c);
     }
   }
   autosave(); renderNums();
@@ -628,8 +706,7 @@ $('kits').addEventListener('change', e => {
   const t = e.target, kel = t.closest('.kit'), tr = t.closest('tr[data-c]'); if (!kel || !tr) return;
   const k = J.kits[+kel.dataset.k], ci = +tr.dataset.c, c = k.components[ci];
   if (t.dataset.f === 'kind') { const n = newComp(t.value); n.perKit = c.perKit; if (t.value !== 'labour' && c.kind !== 'labour') { n.name = c.name; n.cost = c.cost; n.markup = c.markup; } k.components[ci] = n; autosave(); renderKits(); }
-  if (t.dataset.f === 'user') { const u = USERS.find(u => u.id === t.value); c.userId = t.value; c.name = u ? u.name : c.name; autosave(); }
-  if (t.dataset.f === 'prod' && !c.productId) renderKits();
+  if (t.dataset.f === 'user') { const u = USERS.find(u => u.id === t.value); c.userId = t.value; c.name = u ? u.name : c.name; if (u && rate(u)) Object.assign(c, rate(u)); autosave(); renderKits(); }
 });
 $('kits').addEventListener('click', e => {
   const b = e.target.closest('button[data-a]'), kel = e.target.closest('.kit'); if (!b || !kel) return;
@@ -643,6 +720,69 @@ $('kits').addEventListener('click', e => {
   if (a === 'add') { const rows = document.querySelectorAll(`.kit[data-k="${ki}"] tr[data-c]`); const inp = rows[rows.length - 1] && rows[rows.length - 1].querySelector('.nm input, .nm select'); if (inp) inp.focus(); }
 });
 $('iAddKit').onclick = () => { J.kits.push(newKit()); autosave(); renderKits(); const ks = document.querySelectorAll('.kit'); ks[ks.length - 1].querySelector('input').focus(); };
+
+// ---------- catalogue picker ----------
+let pick = null;   // {input, comp, hits, on}
+function searchProds(q) {
+  const words = q.toLowerCase().replace(/×/g, 'x').replace(/[·]/g, ' ').split(/\s+/).filter(Boolean);
+  if (!words.length) return [];
+  const hits = [];
+  for (const p of PRODS) {
+    const hay = (p.name + ' ' + p.detail + ' ' + (p.cat || '') + ' ' + (p.thick || '')).toLowerCase().replace(/×/g, 'x');
+    if (words.every(w => hay.indexOf(w) >= 0)) { hits.push(p); if (hits.length >= 60) break; }
+  }
+  return hits;
+}
+function showPick(input, comp) {
+  const box = $('iPick');
+  const hits = searchProds(input.value);
+  pick = {input, comp, hits, on: 0};
+  if (!input.value.trim()) { box.hidden = true; return; }
+  box.innerHTML = hits.length ? hits.map((p, i) => `<button type="button" data-i="${i}"${i ? '' : ' class="on"'}>${esc(prodLabel(p))}<small>${esc([p.cat, '$' + p.cost + ' cost' + (p.fixed ? ' + $' + p.markup : ' + ' + p.markup + '%') + ' = ' + '$' + (K.unitMicros(p.cost, p.markup, p.fixed) / 1e6), p.lengthM ? p.lengthM + ' m lengths' : ''].filter(Boolean).join(' · '))}</small></button>`).join('')
+    : `<p>${PRODS.length ? 'No catalogue product matches. It will go to Factory as a one-off line.' : 'The catalogue is not synced yet: use "Sync catalogue and labour from Factory" in the settings below.'}</p>`;
+  const r = input.getBoundingClientRect();
+  box.style.left = (r.left + scrollX) + 'px'; box.style.top = (r.bottom + scrollY + 2) + 'px'; box.style.width = Math.max(r.width, 360) + 'px';
+  box.hidden = false;
+}
+function hidePick() { $('iPick').hidden = true; pick = null; }
+function choose(i) {
+  if (!pick || !pick.hits[i]) return;
+  const kel = pick.input.closest('.kit'), ki = kel && +kel.dataset.k, ci = +pick.input.closest('tr').dataset.c;
+  applyRow(pick.comp, pick.hits[i]); hidePick(); autosave(); renderKits();
+  const nx = document.querySelector(`.kit[data-k="${ki}"] tr[data-c="${ci}"] [data-f=perKit]`); if (nx) nx.select();
+}
+$('iPick').addEventListener('mousedown', e => { const b = e.target.closest('button[data-i]'); if (b) { e.preventDefault(); choose(+b.dataset.i); } });
+$('kits').addEventListener('keydown', e => {
+  if (!pick || e.target !== pick.input || $('iPick').hidden) return;
+  const bs = $('iPick').querySelectorAll('button');
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); if (!bs.length) return; pick.on = (pick.on + (e.key === 'ArrowDown' ? 1 : bs.length - 1)) % bs.length; bs.forEach((b, i) => b.classList.toggle('on', i === pick.on)); bs[pick.on].scrollIntoView({block: 'nearest'}); }
+  else if (e.key === 'Enter') { e.preventDefault(); choose(pick.on); }
+  else if (e.key === 'Escape') hidePick();
+});
+$('kits').addEventListener('focusout', e => { if (pick && e.target === pick.input) { const c = pick.comp; hidePick(); if (!c.productId) renderKits(); } });
+$('kits').addEventListener('focusin', e => { if (e.target.dataset && e.target.dataset.f === 'prod') { const kel = e.target.closest('.kit'), tr = e.target.closest('tr[data-c]'); const c = J.kits[+kel.dataset.k].components[+tr.dataset.c]; if (!c.productId) showPick(e.target, c); } });
+
+// ---------- update prices in this job from the synced catalogue and users ----------
+$('iRefresh').onclick = () => {
+  if (!CAT_AT) { $('iSetD').open = true; msg('Sync the catalogue and labour from Factory first (settings below).', true); return; }
+  const ch = [], gone = [];
+  J.kits.forEach(k => k.components.forEach(c => {
+    const where = K.firstLine(k.text) || k.item || 'kit';
+    if (c.kind === 'catalogue' && c.productId) {
+      const p = PRODS.find(p => sameRow(p, c));
+      if (!p) { gone.push(where + ': ' + prodLabel(c)); return; }
+      const before = K.unitMicros(c.cost, c.markup, c.markupFixed);
+      if (p.cost !== c.cost || p.markup !== c.markup || !!p.fixed !== !!c.markupFixed) { applyRow(c, p); ch.push(where + ': ' + c.name + ' $' + before / 1e6 + ' to $' + K.unitMicros(c.cost, c.markup, c.markupFixed) / 1e6); }
+    }
+    if (c.kind === 'labour') {
+      const u = USERS.find(u => u.id === c.userId), r = u && rate(u);
+      if (r && (r.cost !== c.cost || r.markup !== c.markup)) { const before = K.unitMicros(c.cost, c.markup); Object.assign(c, r); ch.push(where + ': ' + c.name + ' $' + before / 1e6 + '/h to $' + K.unitMicros(c.cost, c.markup) / 1e6 + '/h'); }
+    }
+  }));
+  autosave(); renderKits();
+  msg((ch.length ? ch.length + ' price(s) updated from the Factory catalogue synced ' + new Date(CAT_AT).toLocaleString('en-AU', {dateStyle: 'medium', timeStyle: 'short'}) + ':\n' + ch.slice(0, 15).join('\n') + (ch.length > 15 ? '\n...' : '') : 'Every catalogue and labour price in this job already matches Factory.') +
+    (gone.length ? '\nNot in the synced catalogue any more: ' + gone.slice(0, 8).join('; ') : ''), gone.length > 0);
+};
 
 // ---------- save / open ----------
 function cleanJob() {
