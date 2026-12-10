@@ -1,0 +1,1165 @@
+<!DOCTYPE html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Laser nest and quote</title>
+<meta name="claude:search" content="A sheet-metal laser cutting quoting tool. Drop in DXF part files, set quantity, material and thickness, and it nests the parts onto stock sheets and prices the job from cut length, pierces, sheet usage and hourly rates. Shows each nested sheet, utilisation, laser time and a quote table with per-part prices. Also called a nesting calculator or laser cost estimator.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a shop-floor estimating tool, exact and dense
+   IDEA an engineering datasheet / laser controller job sheet
+   PICTURE the nested sheets drawn to scale, parts coloured by part, beside the big job price
+   COLOUR white ground, cobalt #1240e0 title strip and marks, pale #eef2ff zones, red #d92d20 for problems
+   TYPE Space Grotesk 600 for titles and figures + Inter for text
+   LAYOUT laptop: parts and settings left, price and sheets right; phone: title, price, sheets, parts, settings */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0a0d18);--ink:light-dark(#0b0d14,#e8ebf5);--mut:light-dark(#5a6072,#9aa1b8);--line:light-dark(#d9deea,#262c40);--zone:light-dark(#eef2ff,#121833);--blue:light-dark(#1240e0,#5b7cff);--red:light-dark(#d92d20,#ff6b5e);--sheet:light-dark(#e6e9f1,#1b2136)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.5 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3,.fig-n{font-family:"Space Grotesk",Inter,system-ui,sans-serif;font-weight:600;letter-spacing:-.02em;line-height:1.1;margin:0}
+input,select,button{font:inherit;font-size:16px;color:inherit}
+input,select{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:7px 8px;min-height:40px}
+input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid var(--blue);outline-offset:1px}
+button{cursor:pointer;border-radius:6px;border:1px solid var(--line);background:var(--bg);padding:8px 14px;min-height:44px}
+button.pri{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:600}
+button:disabled{opacity:.5;cursor:default}
+.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.mut{color:var(--mut)}
+.scroll{overflow-x:auto}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+.top{background:#1240e0;color:#fff;padding:14px max(3vw,16px);display:flex;flex-wrap:wrap;gap:10px 20px;align-items:center}
+.top h1{font-size:26px;margin-right:auto}
+.top input{background:#fff;color:#0b0d14;border:0;width:min(320px,100%)}
+.top button{background:transparent;color:#fff;border-color:rgba(255,255,255,.55)}
+.top .mut2{color:#dbe3ff;font-size:13px}
+</style>
+<header class="top">
+  <h1>Laser nest and quote</h1>
+  <label class="mut2" for="jobName">Job</label>
+  <input id="jobName" value="Bracket job" aria-label="Job name">
+  <button id="openJob">Open job</button>
+  <button id="saveJob">Save job</button>
+  <input id="openFile" type="file" accept=".json" hidden>
+</header>
+
+<style>
+.main{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:0;align-items:start}
+.col{padding:20px max(3vw,16px)}
+.col+.col{border-left:1px solid var(--line)}
+@media(max-width:900px){.main{grid-template-columns:minmax(0,1fr)}.col+.col{border-left:0;border-top:1px solid var(--line)}.res{order:-1}}
+h2{font-size:20px;margin-bottom:10px}
+.drop{border:2px dashed var(--line);border-radius:10px;padding:16px;text-align:center;background:var(--zone);margin-bottom:14px}
+.drop.on{border-color:var(--blue)}
+.drop label{color:var(--blue);font-weight:600;cursor:pointer;text-decoration:underline}
+.parts{width:100%;border-collapse:collapse;font-size:14px}
+.parts th{font-weight:500;color:var(--mut);text-align:left;padding:6px 4px;border-bottom:1px solid var(--line);white-space:nowrap}
+.parts td{padding:6px 4px;border-bottom:1px solid var(--line);vertical-align:middle}
+.parts input,.parts select{min-height:36px;padding:4px 6px}
+.parts .qn{width:76px}.parts .t{width:72px}.parts .b{width:52px}
+.parts .nm{font-weight:600;overflow-wrap:anywhere}
+.parts td:nth-child(2){min-width:170px}
+.parts select[data-f=material]{width:118px}.parts select[data-f=rotation]{width:104px}
+.parts svg{width:48px;height:36px;display:block}
+.warn{font-size:13px;color:var(--mut)}
+.bad{color:var(--red)}
+.x{border:0;background:none;color:var(--mut);min-height:36px;padding:4px 8px;font-size:18px}
+.empty{padding:20px;text-align:center;color:var(--mut)}
+.parts tr.pr td{border-bottom:1px solid var(--line);padding:0 4px 10px 56px}
+.parts tr.prow td{border-bottom:0}
+.chips{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.chip{display:inline-flex;align-items:center;gap:4px;background:var(--zone);border-radius:16px;padding:2px 4px 2px 10px;font-size:13px;white-space:nowrap}
+.chip input{width:58px;min-height:30px;padding:2px 4px;font-size:14px}
+.chip .x{min-height:30px;padding:2px 6px;font-size:16px}
+.chips select{min-height:32px;padding:2px 6px;font-size:14px;width:auto}
+.set{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px 14px;margin:16px 0}
+.set label{display:grid;gap:3px;font-size:13px;color:var(--mut)}
+.go{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.prog{flex:1;min-width:120px;height:8px;background:var(--zone);border-radius:4px;overflow:hidden}
+.prog i{display:block;height:100%;width:0;background:var(--blue);transition:width .2s}
+</style>
+<main class="main">
+<section class="col">
+  <h2>Parts</h2>
+  <div class="drop" id="drop">Drop SolidWorks DXF files here or <label for="fileIn">choose files</label>
+    <div class="mut" style="font-size:13px">Names like “T bracket (3mm AL) - 500 off” fill in quantity, material and thickness.</div>
+    <input id="fileIn" type="file" accept=".dxf,.DXF" multiple hidden>
+  </div>
+  <p class="mut" id="sampleNote" hidden style="font-size:13px;margin:0 0 8px">Example job: three of your bracket DXFs. Drop your own files to add to it, or clear it.</p>
+  <div class="scroll"><table class="parts" id="partsT"><thead><tr><th></th><th>Part</th><th>Qty</th><th>Material</th><th>Thick mm</th><th>Bends</th><th>Rotate</th><th></th></tr></thead><tbody></tbody></table></div>
+  <div class="go" style="margin-top:10px"><button id="clearAll">Clear all parts</button></div>
+
+  <h2 style="margin-top:22px">Job settings</h2>
+  <div class="set">
+    <label>Sheet size<select id="sheetSel"><option value="auto">Cheapest of my sizes</option></select></label>
+    <label>Part gap mm<input id="gap" type="number" step="0.5" min="0" value="3"></label>
+    <label>Edge margin mm<input id="margin" type="number" step="1" min="0" value="10"></label>
+    <label>Charge material<select id="charge"><option value="full">Full sheets needed</option><option value="used" selected>Sheet used (last sheet by length)</option></select></label>
+    <label>Nesting effort<select id="effort"><option value="2">Quick</option><option value="5" selected>Normal</option><option value="12">Thorough</option></select></label>
+  </div>
+  <p class="mut" style="font-size:13px;margin-top:-6px">The gap used is never less than the plate thickness.</p>
+  <div class="go"><button class="pri" id="run">Nest and price</button><div class="prog"><i id="progBar"></i></div><span class="mut" id="progTxt"></span></div>
+</section>
+
+<style>
+.price{display:flex;flex-wrap:wrap;gap:6px 28px;align-items:end;padding-bottom:14px;border-bottom:1px solid var(--line)}
+.fig-n{font-size:clamp(40px,6vw,60px);color:var(--blue);white-space:nowrap}
+.kv{display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:12px;margin:14px 0}
+.kv div{background:var(--zone);border-radius:8px;padding:10px 12px}
+.kv b{display:block;font-family:"Space Grotesk",Inter,sans-serif;font-size:clamp(17px,1.7vw,22px);white-space:nowrap}
+.kv span{font-size:13px;color:var(--mut)}
+.sheets{display:grid;gap:16px;margin:12px 0}
+.sh h3{font-size:15px;font-family:Inter,sans-serif;font-weight:600;margin-bottom:6px}
+.sh canvas{width:100%;display:block;border-radius:4px}
+.q{width:100%;border-collapse:collapse;font-size:14px;margin-top:8px}
+.q th{font-weight:500;color:var(--mut);text-align:left;padding:6px 4px;border-bottom:1px solid var(--line)}
+.q td{padding:6px 4px;border-bottom:1px solid var(--line)}
+.q tr.tot td{font-weight:600;border-bottom:0}
+.acts{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}
+.msg{font-size:13px;color:var(--mut);min-height:18px}
+.q tr.on td{background:var(--zone)}
+.q .use{min-height:34px;padding:4px 12px;font-size:14px}
+</style>
+<section class="col res" id="res">
+  <div class="price">
+    <div><div class="mut" style="font-size:13px">Job price ex GST</div><div class="fig-n" id="pTotal">–</div></div>
+    <div class="mut" id="pSub">Press Nest and price</div>
+  </div>
+  <div class="kv" id="kv"></div>
+  <div id="flags"></div>
+  <h2 style="margin-top:6px">Material: full sheets or sheet used</h2>
+  <div class="scroll"><table class="q" id="cmp"></table></div>
+  <p class="mut" id="cmpNote" style="font-size:13px;margin:6px 0 16px"></p>
+  <h2 style="margin-top:16px">Sheets</h2>
+  <i id="sheetProbe" style="display:none;background:var(--sheet)"></i><div class="sheets" id="sheets"><p class="mut">Sheets appear here after nesting.</p></div>
+  <h2>Quote</h2>
+  <div class="scroll"><table class="q stack" id="qT"></table></div>
+  <div id="secBox" hidden><h3 style="font-size:16px;margin:16px 0 0">Secondary processes in this quote</h3><div class="scroll"><table class="q" id="secT"></table></div></div>
+  <div class="acts"><button id="dlQuote" disabled>Save quote (HTML, print to PDF)</button><button id="dlCsv" disabled>Save CSV</button><button id="copyQ" disabled>Copy quote text</button></div>
+  <div class="msg" id="msg"></div>
+</section>
+</main>
+
+<style>
+.cfg{padding:0 max(3vw,16px) 40px;border-top:1px solid var(--line)}
+.cfg summary{cursor:pointer;font-family:"Space Grotesk",Inter,sans-serif;font-weight:600;font-size:20px;padding:18px 0}
+.mats{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:18px}
+.mat{background:var(--zone);border-radius:10px;padding:12px}
+.mat h3{font-size:16px;margin-bottom:8px}
+.mt{width:100%;border-collapse:collapse;font-size:14px}
+.mt th{font-weight:500;color:var(--mut);text-align:left;padding:3px}
+.mt td{padding:2px 3px}
+.mt input{width:100%;min-height:32px;padding:3px 5px;font-size:14px}
+.row2{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px}
+.row2 label{font-size:13px;color:var(--mut);display:grid;gap:2px}
+.pt{width:100%;border-collapse:collapse;font-size:14px;margin:6px 0 10px}
+.pt th{font-weight:500;color:var(--mut);text-align:left;padding:4px}
+.pt td{padding:3px 4px}
+.pt input,.pt select{width:100%;min-height:36px;padding:4px 6px;font-size:14px}
+.pt .x{border:0;background:none;color:var(--mut);font-size:18px}
+</style>
+<section class="cfg">
+<details id="cfgD">
+  <summary>Rates and materials</summary>
+  <div class="set" id="rates"></div>
+  <p class="mut" style="font-size:13px">Cutting speeds and pierce times below are rough starting values for a 2 kW fibre laser. Correct them against the cut times your Bodor reports on real jobs. Values between listed thicknesses are interpolated.</p>
+  <h3 style="font-size:17px;margin:18px 0 4px">Secondary processes</h3>
+  <p class="mut" style="font-size:13px;margin:0">Add these to parts in the parts list. "Per item" is for things counted on each part, such as tapped holes. "Minutes" is charged at the labour rate. "Per m²" charges both faces of the part. Setup is charged once per job when the process is used. Shop time is minutes per item for "per item" processes and minutes per part for the rest; leave it at 0 for outsourced work.</p>
+  <div class="scroll"><table class="pt" id="procT"></table></div>
+  <div class="acts" style="margin-top:0"><button id="addProc">Add process</button></div>
+  <h3 style="font-size:17px;margin:18px 0 8px">Materials</h3>
+  <div class="mats" id="mats"></div>
+  <div class="acts"><button id="resetCfg">Reset to defaults</button><span class="msg" id="cfgMsg"></span></div>
+</details>
+</section>
+
+<script id="sampleData" type="application/json">[]</script>
+<script>
+// Coded WF nesting & quoting core. Pure functions, no DOM: runs in page, worker and node.
+function NEST_CORE() {
+  'use strict';
+
+  // ================= DXF READING =================
+  const CHORD_TOL = 0.02; // mm max chord error when turning curves into polylines
+
+  function parseDXF(text) {
+    const L = text.split(/\r\n|\r|\n/);
+    const pairs = [];
+    for (let i = 0; i + 1 < L.length; i += 2) {
+      const c = parseInt(L[i].trim(), 10);
+      if (!isNaN(c)) pairs.push([c, L[i + 1]]);
+    }
+    let insunits = 0;
+    for (let i = 0; i < pairs.length - 1; i++) {
+      if (pairs[i][0] === 9 && pairs[i][1].trim() === '$INSUNITS') { insunits = parseInt(pairs[i + 1][1], 10) || 0; break; }
+    }
+    // collect BLOCKS and ENTITIES
+    const sections = {};
+    let sec = null, curBlock = null, cur = null;
+    const blocks = {};
+    const flush = () => {
+      if (!cur) return;
+      if (sec === 'ENTITIES') sections.ENTITIES.push(cur);
+      else if (sec === 'BLOCKS' && curBlock && cur.type !== 'BLOCK' && cur.type !== 'ENDBLK') curBlock.ents.push(cur);
+      cur = null;
+    };
+    sections.ENTITIES = [];
+    for (let i = 0; i < pairs.length; i++) {
+      const c = pairs[i][0], v = pairs[i][1].trim();
+      if (c === 0 && v === 'SECTION') { flush(); const n = pairs[i + 1]; sec = n && n[0] === 2 ? n[1].trim() : null; i++; continue; }
+      if (c === 0 && v === 'ENDSEC') { flush(); sec = null; continue; }
+      if (sec !== 'ENTITIES' && sec !== 'BLOCKS') continue;
+      if (c === 0) {
+        flush();
+        cur = { type: v, codes: [] };
+        if (sec === 'BLOCKS' && v === 'BLOCK') { curBlock = { name: '', ents: [], base: [0, 0], hdr: cur }; }
+        if (sec === 'BLOCKS' && v === 'ENDBLK' && curBlock) { blocks[curBlock.name] = curBlock; curBlock = null; }
+      } else if (cur) {
+        cur.codes.push([c, v]);
+        if (cur.type === 'BLOCK' && curBlock) {
+          if (c === 2) curBlock.name = v;
+          if (c === 10) curBlock.base[0] = +v;
+          if (c === 20) curBlock.base[1] = +v;
+        }
+      }
+    }
+    flush();
+    return { insunits, entities: groupPolylines(sections.ENTITIES), blocks: Object.fromEntries(Object.entries(blocks).map(([k, b]) => [k, { base: b.base, ents: groupPolylines(b.ents) }])) };
+  }
+
+  function groupPolylines(ents) {
+    const out = [];
+    for (let i = 0; i < ents.length; i++) {
+      const e = ents[i];
+      if (e.type === 'POLYLINE') {
+        e.vertices = [];
+        while (i + 1 < ents.length && ents[i + 1].type === 'VERTEX') { i++; e.vertices.push(ents[i]); }
+        if (i + 1 < ents.length && ents[i + 1].type === 'SEQEND') i++;
+      }
+      out.push(e);
+    }
+    return out;
+  }
+
+  const g1 = (e, c, d) => { for (const [k, v] of e.codes) if (k === c) return +v; return d; };
+  const gs = (e, c, d) => { for (const [k, v] of e.codes) if (k === c) return v; return d; };
+  const gAll = (e, c) => e.codes.filter(p => p[0] === c).map(p => +p[1]);
+
+  function arcSteps(r, sweep) {
+    const a = r > CHORD_TOL ? 2 * Math.acos(1 - CHORD_TOL / r) : 0.5;
+    return Math.max(4, Math.min(720, Math.ceil(Math.abs(sweep) / a)));
+  }
+  function arcPts(cx, cy, r, a0, a1) { // radians, ccw from a0 to a1
+    let sw = a1 - a0; while (sw <= 0) sw += 2 * Math.PI;
+    const n = arcSteps(r, sw), p = [];
+    for (let i = 0; i <= n; i++) { const t = a0 + sw * i / n; p.push([cx + r * Math.cos(t), cy + r * Math.sin(t)]); }
+    return { pts: p, len: r * sw };
+  }
+  function bulgeSeg(p0, p1, b) {
+    if (Math.abs(b) < 1e-9) return [p0, p1];
+    const th = 4 * Math.atan(b), dx = p1[0] - p0[0], dy = p1[1] - p0[1], c = Math.hypot(dx, dy);
+    if (c < 1e-12) return [p0, p1];
+    const mx = (p0[0] + p1[0]) / 2, my = (p0[1] + p1[1]) / 2;
+    const off = (c / 2) * (1 - b * b) / (2 * b); // signed distance midpoint -> centre along left normal
+    const cx = mx + (-dy / c) * off, cy = my + (dx / c) * off;
+    const r = Math.hypot(p0[0] - cx, p0[1] - cy);
+    const a0 = Math.atan2(p0[1] - cy, p0[0] - cx);
+    const n = arcSteps(r, Math.abs(th)), out = [];
+    for (let i = 0; i <= n; i++) { const t = a0 + th * i / n; out.push([cx + r * Math.cos(t), cy + r * Math.sin(t)]); }
+    out[0] = p0; out[out.length - 1] = p1;
+    return out;
+  }
+  const plen = p => { let s = 0; for (let i = 1; i < p.length; i++) s += Math.hypot(p[i][0] - p[i - 1][0], p[i][1] - p[i - 1][1]); return s; };
+
+  function polyFromVerts(vs, closed) {
+    let pts = [];
+    const n = vs.length;
+    const segs = closed ? n : n - 1;
+    for (let i = 0; i < segs; i++) {
+      const a = vs[i], b = vs[(i + 1) % n];
+      const s = bulgeSeg([a[0], a[1]], [b[0], b[1]], a[2] || 0);
+      if (pts.length) s.shift();
+      pts = pts.concat(s);
+    }
+    return pts;
+  }
+
+  // NURBS evaluation (de Boor)
+  function nurbsPts(deg, knots, ctrl, w) {
+    const n = ctrl.length;
+    if (!knots.length || knots.length !== n + deg + 1) return ctrl.slice();
+    const u0 = knots[deg], u1 = knots[n];
+    const est = plen(ctrl);
+    const N = Math.max(32, Math.min(4000, Math.ceil(est / 0.5)));
+    const out = [];
+    for (let i = 0; i <= N; i++) {
+      let u = u0 + (u1 - u0) * i / N; if (i === N) u = u1 - 1e-12 * (u1 - u0);
+      let k = deg; while (k < n - 1 && knots[k + 1] <= u) k++;
+      const d = [];
+      for (let j = 0; j <= deg; j++) { const c = ctrl[k - deg + j], ww = w[k - deg + j]; d.push([c[0] * ww, c[1] * ww, ww]); }
+      for (let r = 1; r <= deg; r++) for (let j = deg; j >= r; j--) {
+        const den = knots[j + 1 + k - r] - knots[j + k - deg];
+        const a = den === 0 ? 0 : (u - knots[j + k - deg]) / den;
+        d[j] = [(1 - a) * d[j - 1][0] + a * d[j][0], (1 - a) * d[j - 1][1] + a * d[j][1], (1 - a) * d[j - 1][2] + a * d[j][2]];
+      }
+      out.push([d[deg][0] / d[deg][2], d[deg][1] / d[deg][2]]);
+    }
+    return out;
+  }
+
+  function xf(pts, t) { // t: {sx, sy, rot, dx, dy} for INSERT / OCS
+    if (!t) return pts;
+    const c = Math.cos(t.rot), s = Math.sin(t.rot);
+    return pts.map(([x, y]) => { x *= t.sx; y *= t.sy; return [x * c - y * s + t.dx, x * s + y * c + t.dy]; });
+  }
+
+  const SKIP_LTYPE = /hidden|phantom|center|centre|dash|dot|divide/i;
+  const SKIP_LAYER = /bend|text|dim|title|note|cent|hidden|phantom|grain|etch|mark/i;
+
+  // Returns list of {pts, len, closed}; plus counts of skipped things
+  function extractGeometry(dxf) {
+    const geo = [], skipped = { ltype: 0, layer: 0, text: 0, other: {} };
+    const walk = (ents, T, depth) => {
+      for (const e of ents) {
+        const t = e.type;
+        const lt = gs(e, 6, ''), layer = gs(e, 8, '0');
+        if (['TEXT', 'MTEXT', 'DIMENSION', 'ATTRIB', 'ATTDEF', 'LEADER', 'MLEADER', 'HATCH', 'SOLID', 'POINT'].includes(t)) { skipped.text++; continue; }
+        if (lt && SKIP_LTYPE.test(lt)) { skipped.ltype++; continue; }
+        if (layer !== '0' && SKIP_LAYER.test(layer)) { skipped.layer++; continue; }
+        const ocsFlip = g1(e, 230, 1) < 0; // extrusion (0,0,-1): mirror X
+        const fx = p => ocsFlip ? p.map(([x, y]) => [-x, y]) : p;
+        let item = null;
+        if (t === 'LINE') {
+          const p = [[g1(e, 10, 0), g1(e, 20, 0)], [g1(e, 11, 0), g1(e, 21, 0)]];
+          item = { pts: p, len: plen(p), closed: false };
+        } else if (t === 'CIRCLE') {
+          const r = g1(e, 40, 0), a = arcPts(g1(e, 10, 0), g1(e, 20, 0), r, 0, 2 * Math.PI);
+          a.pts.pop();
+          item = { pts: fx(a.pts), len: 2 * Math.PI * r, closed: true };
+        } else if (t === 'ARC') {
+          const a = arcPts(g1(e, 10, 0), g1(e, 20, 0), g1(e, 40, 0), g1(e, 50, 0) * Math.PI / 180, g1(e, 51, 0) * Math.PI / 180);
+          item = { pts: fx(a.pts), len: a.len, closed: false };
+        } else if (t === 'LWPOLYLINE') {
+          const vs = []; let last = null;
+          for (const [c, v] of e.codes) {
+            if (c === 10) { last = [+v, 0, 0]; vs.push(last); }
+            else if (c === 20 && last) last[1] = +v;
+            else if (c === 42 && last) last[2] = +v;
+          }
+          const closed = (g1(e, 70, 0) & 1) === 1;
+          const p = fx(polyFromVerts(vs, closed));
+          item = { pts: p, len: plen(p), closed };
+        } else if (t === 'POLYLINE') {
+          const vs = (e.vertices || []).filter(v => !(g1(v, 70, 0) & 16)).map(v => [g1(v, 10, 0), g1(v, 20, 0), g1(v, 42, 0)]);
+          const closed = (g1(e, 70, 0) & 1) === 1;
+          const p = fx(polyFromVerts(vs, closed));
+          item = { pts: p, len: plen(p), closed };
+        } else if (t === 'SPLINE') {
+          const deg = g1(e, 71, 3), knots = gAll(e, 40), cx = gAll(e, 10), cy = gAll(e, 20), fxs = gAll(e, 11), fys = gAll(e, 21);
+          let w = gAll(e, 41);
+          let p;
+          if (cx.length) {
+            const ctrl = cx.map((x, i) => [x, cy[i]]);
+            if (w.length !== ctrl.length) w = ctrl.map(() => 1);
+            p = nurbsPts(deg, knots, ctrl, w);
+          } else p = fxs.map((x, i) => [x, fys[i]]);
+          const closed = p.length > 2 && Math.hypot(p[0][0] - p[p.length - 1][0], p[0][1] - p[p.length - 1][1]) < 1e-6;
+          if (closed) p.pop();
+          item = { pts: p, len: plen(closed ? p.concat([p[0]]) : p), closed };
+        } else if (t === 'ELLIPSE') {
+          const cx = g1(e, 10, 0), cy = g1(e, 20, 0), mx = g1(e, 11, 0), my = g1(e, 21, 0), ra = g1(e, 40, 1);
+          let s = g1(e, 41, 0), en = g1(e, 42, 2 * Math.PI); while (en <= s) en += 2 * Math.PI;
+          const a = Math.hypot(mx, my), ang = Math.atan2(my, mx), b = a * ra;
+          const N = Math.max(32, Math.ceil((en - s) * a / 0.5)), p = [];
+          for (let i = 0; i <= N; i++) { const u = s + (en - s) * i / N, x = a * Math.cos(u), y = b * Math.sin(u); p.push([cx + x * Math.cos(ang) - y * Math.sin(ang), cy + x * Math.sin(ang) + y * Math.cos(ang)]); }
+          const full = Math.abs(en - s - 2 * Math.PI) < 1e-6;
+          if (full) p.pop();
+          item = { pts: fx(p), len: plen(full ? p.concat([p[0]]) : p), closed: full };
+        } else if (t === 'INSERT' && depth < 4) {
+          const b = dxf.blocks[gs(e, 2, '')];
+          if (b) {
+            const T2 = { sx: g1(e, 41, 1), sy: g1(e, 42, 1), rot: g1(e, 50, 0) * Math.PI / 180, dx: g1(e, 10, 0), dy: g1(e, 20, 0) };
+            const bshift = { sx: 1, sy: 1, rot: 0, dx: -b.base[0], dy: -b.base[1] };
+            const sub = []; const saveLen = geo.length;
+            walk(b.ents, null, depth + 1);
+            for (let i = saveLen; i < geo.length; i++) { geo[i].pts = xf(xf(xf(geo[i].pts, bshift), T2), T); geo[i].len *= Math.abs(T2.sx); }
+          }
+          continue;
+        } else { skipped.other[t] = (skipped.other[t] || 0) + 1; continue; }
+        if (item && item.pts.length >= 2) { item.pts = xf(item.pts, T); geo.push(item); }
+      }
+    };
+    walk(dxf.entities, null, 0);
+    return { geo, skipped };
+  }
+
+  const JOIN_TOL = 0.05;
+  function chainLoops(geo) {
+    const loops = [], open = [];
+    const pool = [];
+    for (const g of geo) {
+      const p = g.pts;
+      if (g.closed) loops.push({ pts: p, len: g.len });
+      else if (p.length > 2 && Math.hypot(p[0][0] - p[p.length - 1][0], p[0][1] - p[p.length - 1][1]) < JOIN_TOL) loops.push({ pts: p.slice(0, -1), len: g.len });
+      else pool.push({ pts: p.slice(), len: g.len });
+    }
+    const d = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+    // spatial hash of endpoints
+    const key = p => Math.round(p[0] / 0.2) + ',' + Math.round(p[1] / 0.2);
+    const used = new Array(pool.length).fill(false);
+    const hash = new Map();
+    const addH = (p, i) => { const k0 = Math.round(p[0] / 0.2), k1 = Math.round(p[1] / 0.2); for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) { const k = (k0 + a) + ',' + (k1 + b); if (!hash.has(k)) hash.set(k, []); hash.get(k).push(i); } };
+    pool.forEach((s, i) => { addH(s.pts[0], i); addH(s.pts[s.pts.length - 1], i); });
+    const findNext = (pt, self) => {
+      const c = hash.get(key(pt)) || [];
+      for (const i of c) if (!used[i] && i !== self) {
+        const s = pool[i].pts;
+        if (d(pt, s[0]) < JOIN_TOL) return [i, false];
+        if (d(pt, s[s.length - 1]) < JOIN_TOL) return [i, true];
+      }
+      return null;
+    };
+    for (let i = 0; i < pool.length; i++) {
+      if (used[i]) continue;
+      used[i] = true;
+      let pts = pool[i].pts.slice(), len = pool[i].len;
+      for (let guard = 0; guard < 100000; guard++) {
+        if (pts.length > 2 && d(pts[0], pts[pts.length - 1]) < JOIN_TOL) break;
+        let nx = findNext(pts[pts.length - 1], i);
+        if (nx) { used[nx[0]] = true; let s = pool[nx[0]].pts; if (nx[1]) s = s.slice().reverse(); pts = pts.concat(s.slice(1)); len += pool[nx[0]].len; continue; }
+        nx = findNext(pts[0], i);
+        if (nx) { used[nx[0]] = true; let s = pool[nx[0]].pts; if (!nx[1]) s = s.slice().reverse(); pts = s.concat(pts.slice(1)); len += pool[nx[0]].len; continue; }
+        break;
+      }
+      if (pts.length > 2 && d(pts[0], pts[pts.length - 1]) < JOIN_TOL) { pts.pop(); loops.push({ pts, len }); }
+      else open.push({ pts, len });
+    }
+    return { loops, open };
+  }
+
+  function areaSigned(p) { let a = 0; for (let i = 0, j = p.length - 1; i < p.length; j = i++) a += (p[j][0] + p[i][0]) * (p[j][1] - p[i][1]); return -a / 2; }
+  function bbox(p) { let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity; for (const [x, y] of p) { if (x < x0) x0 = x; if (y < y0) y0 = y; if (x > x1) x1 = x; if (y > y1) y1 = y; } return [x0, y0, x1, y1]; }
+  function pip(pt, poly) { let c = false; const [x, y] = pt; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const [xi, yi] = poly[i], [xj, yj] = poly[j]; if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) c = !c; } return c; }
+
+  // Build part pieces from DXF text. Returns {pieces:[{outer, holes, cutLen, pierces, area, w, h}], warnings, units}
+  function partFromDXF(text) {
+    const dxf = parseDXF(text);
+    const { geo, skipped } = extractGeometry(dxf);
+    const { loops, open } = chainLoops(geo);
+    const warnings = [];
+    let scale = 1;
+    const u = dxf.insunits;
+    if (u === 1) { scale = 25.4; warnings.push('File is in inches: converted to mm.'); }
+    else if (u === 5) scale = 10; else if (u === 6) scale = 1000;
+    else if (u !== 4 && u !== 0) warnings.push('Unusual drawing units (' + u + '): check the part size.');
+    else if (u === 0) warnings.push('No units in file: assumed mm.');
+    if (scale !== 1) for (const l of loops) { l.pts = l.pts.map(([x, y]) => [x * scale, y * scale]); l.len *= scale; }
+    if (open.length) warnings.push(open.length + ' open line(s) ignored (not part of a closed profile, e.g. bend or construction lines).');
+    if (skipped.ltype + skipped.layer) warnings.push((skipped.ltype + skipped.layer) + ' bend/centre/construction line(s) skipped.');
+    if (skipped.text) warnings.push(skipped.text + ' text/dimension item(s) skipped.');
+    const oth = Object.keys(skipped.other); if (oth.length) warnings.push('Unsupported entities skipped: ' + oth.join(', '));
+    // drop duplicate loops (same bbox & length)
+    const uniq = [];
+    for (const l of loops) {
+      l.area = Math.abs(areaSigned(l.pts)); l.bb = bbox(l.pts);
+      if (l.area < 1e-6) continue;
+      if (uniq.some(o => Math.abs(o.area - l.area) < 1e-3 && Math.abs(o.len - l.len) < 1e-3 && Math.abs(o.bb[0] - l.bb[0]) < 1e-3 && Math.abs(o.bb[1] - l.bb[1]) < 1e-3)) continue;
+      uniq.push(l);
+    }
+    if (uniq.length < loops.length) warnings.push((loops.length - uniq.length) + ' duplicate profile(s) removed.');
+    uniq.sort((a, b) => b.area - a.area);
+    // depth via containment
+    for (let i = 0; i < uniq.length; i++) {
+      const l = uniq[i]; l.parent = -1; l.depth = 0;
+      for (let j = i - 1; j >= 0; j--) {
+        const o = uniq[j];
+        if (l.bb[0] >= o.bb[0] - 1e-6 && l.bb[2] <= o.bb[2] + 1e-6 && l.bb[1] >= o.bb[1] - 1e-6 && l.bb[3] <= o.bb[3] + 1e-6 && pip(l.pts[0], o.pts)) {
+          // choose the smallest containing (j decreasing area order => first found from i-1 downward is smallest)
+          l.parent = j; l.depth = o.depth + 1; break;
+        }
+      }
+    }
+    const pieces = [];
+    const map = new Map();
+    uniq.forEach((l, i) => {
+      if (l.depth % 2 === 0) { const pc = { outer: l.pts, holes: [], cutLen: l.len, pierces: 1, area: l.area }; map.set(i, pc); pieces.push(pc); }
+    });
+    uniq.forEach((l, i) => {
+      if (l.depth % 2 === 1) { const pc = map.get(l.parent); pc.holes.push(l.pts); pc.cutLen += l.len; pc.pierces++; pc.area -= l.area; }
+    });
+    for (const pc of pieces) { const b = bbox(pc.outer); pc.w = b[2] - b[0]; pc.h = b[3] - b[1]; }
+    if (pieces.length > 1) warnings.push(pieces.length + ' separate pieces in this file: each is nested separately with the same quantity.');
+    if (!pieces.length) warnings.push('No closed profiles found.');
+    return { pieces, warnings, units: u };
+  }
+
+  // Parse name like "T bracket (3mm AL) - 500 off"
+  function parseName(fn) {
+    let n = fn.replace(/\.dxf$/i, '').replace(/^[0-9a-f]{8}-/i, '').replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
+    const out = { name: n };
+    const q = n.match(/(\d+)\s*(?:off|pcs|pc|x)\b/i) || n.match(/\bq(?:ty)?\s*(\d+)\b/i);
+    if (q) out.qty = parseInt(q[1], 10);
+    const m = n.match(/(\d+(?:\.\d+)?)\s*mm\s*(al|alu|ali|aluminium|aluminum|ms|mild\s*steel|steel|gal|ss|stainless|s\/s|304|316)\b/i)
+      || n.match(/\b(al|alu|ms|ss|gal)\s*(\d+(?:\.\d+)?)\s*mm/i);
+    if (m) {
+      let t, mat;
+      if (/^\d/.test(m[1])) { t = +m[1]; mat = m[2]; } else { mat = m[1]; t = +m[2]; }
+      mat = mat.toLowerCase();
+      out.thickness = t;
+      out.material = /^(al|alu|ali|alum)/.test(mat) ? 'Aluminium' : /^(ss|stain|s\/s|304|316)/.test(mat) ? 'Stainless' : 'Mild steel';
+    }
+    return out;
+  }
+
+  // ================= DEFAULT MATERIALS (2 kW fibre, rough starting values, edit to suit) =================
+  // speed m/min, pierce seconds
+  const DEFAULT_MATERIALS = {
+    'Mild steel': { density: 7850, pricePerKg: 2.2, gas: 'O2', table: [[1, 10, 0.2], [1.6, 7, 0.3], [2, 5.5, 0.3], [2.5, 4.2, 0.4], [3, 3.3, 0.5], [4, 2.6, 0.7], [5, 2.1, 0.9], [6, 1.7, 1.1], [8, 1.3, 1.5], [10, 1.05, 2.0], [12, 0.8, 2.8]] },
+    'Stainless': { density: 7930, pricePerKg: 8.5, gas: 'N2', table: [[1, 16, 0.2], [1.2, 13, 0.2], [1.5, 10, 0.3], [2, 6.5, 0.4], [3, 3.2, 0.6], [4, 1.8, 0.9], [5, 1.2, 1.2], [6, 0.9, 1.6], [8, 0.5, 2.5], [10, 0.3, 3.5]] },
+    'Aluminium': { density: 2700, pricePerKg: 11, gas: 'N2', table: [[1, 12, 0.2], [1.6, 8, 0.3], [2, 5.5, 0.3], [2.5, 3.8, 0.4], [3, 2.6, 0.5], [4, 1.4, 0.8], [5, 0.9, 1.1], [6, 0.6, 1.5]] }
+  };
+  function lookup(mat, t) {
+    const tb = mat.table;
+    if (t <= tb[0][0]) return { speed: tb[0][1], pierce: tb[0][2], exact: t === tb[0][0] };
+    for (let i = 1; i < tb.length; i++) if (t <= tb[i][0]) {
+      const a = tb[i - 1], b = tb[i], f = (t - a[0]) / (b[0] - a[0]);
+      return { speed: a[1] + (b[1] - a[1]) * f, pierce: a[2] + (b[2] - a[2]) * f, exact: t === b[0] };
+    }
+    const z = tb[tb.length - 1];
+    return { speed: z[1], pierce: z[2], exact: false, beyond: true };
+  }
+
+  // ================= NESTING (raster true-shape, part-in-part) =================
+  function rotRings(piece, deg) {
+    const a = deg * Math.PI / 180, c = Math.cos(a), s = Math.sin(a);
+    const R = p => p.map(([x, y]) => [x * c - y * s, x * s + y * c]);
+    return [R(piece.outer)].concat(piece.holes.map(R));
+  }
+
+  // mask: {w,h, cols:[Int32Array of a,b pairs], ox, oy (mm offset of grid origin in rotated coords), cells}
+  function buildMask(piece, deg, res, gap) {
+    const rings = rotRings(piece, deg);
+    const [x0, y0, x1, y1] = bbox(rings[0]);
+    const dil = Math.max(0, gap / 2 / res); // dilation radius in cells
+    const pad = Math.ceil(dil) + 1;
+    const ox = x0 - pad * res, oy = y0 - pad * res;
+    const w = Math.ceil((x1 - x0) / res) + 2 * pad + 1, h = Math.ceil((y1 - y0) / res) + 2 * pad + 1;
+    const grid = new Uint8Array(w * h); // column major
+    // ring edge lists with x ranges
+    const edges = [];
+    for (const r of rings) for (let i = 0, j = r.length - 1; i < r.length; j = i++) {
+      const ax = (r[j][0] - ox) / res, ay = (r[j][1] - oy) / res, bx = (r[i][0] - ox) / res, by = (r[i][1] - oy) / res;
+      if (ax !== bx) edges.push(ax < bx ? [ax, ay, bx, by] : [bx, by, ax, ay]);
+    }
+    edges.sort((p, q) => p[0] - q[0]);
+    const active = [];
+    let ei = 0;
+    const ys = [];
+    for (let cx = 0; cx < w; cx++) {
+      const xc = cx + 0.5;
+      while (ei < edges.length && edges[ei][0] <= xc) active.push(edges[ei++]);
+      ys.length = 0;
+      for (let k = active.length - 1; k >= 0; k--) {
+        const e = active[k];
+        if (e[2] <= xc) { active[k] = active[active.length - 1]; active.pop(); continue; }
+        ys.push(e[1] + (e[3] - e[1]) * (xc - e[0]) / (e[2] - e[0]));
+      }
+      ys.sort((a, b) => a - b);
+      for (let k = 0; k + 1 < ys.length; k += 2) {
+        // conservative: any cell the span touches
+        const a = Math.max(0, Math.floor(ys[k])), b = Math.min(h - 1, Math.ceil(ys[k + 1]) - 1);
+        for (let y = a; y <= b; y++) grid[cx * h + y] = 1;
+      }
+    }
+    // also mark cells crossed by edges (catches thin slivers / column-centre misses)
+    for (const r of rings) for (let i = 0, j = r.length - 1; i < r.length; j = i++) {
+      const ax = (r[j][0] - ox) / res, ay = (r[j][1] - oy) / res, bx = (r[i][0] - ox) / res, by = (r[i][1] - oy) / res;
+      const n = Math.ceil(Math.max(Math.abs(bx - ax), Math.abs(by - ay)) * 2) + 1;
+      for (let k = 0; k <= n; k++) { const x = Math.floor(ax + (bx - ax) * k / n), y = Math.floor(ay + (by - ay) * k / n); if (x >= 0 && x < w && y >= 0 && y < h) grid[x * h + y] = 1; }
+    }
+    // dilate boundary cells by disc radius dil
+    let out = grid;
+    if (dil > 0) {
+      out = grid.slice();
+      const R = dil, Ri = Math.ceil(R), offs = [];
+      for (let dx = -Ri; dx <= Ri; dx++) for (let dy = -Ri; dy <= Ri; dy++) if (dx * dx + dy * dy <= R * R + 1e-9 && (dx || dy)) offs.push([dx, dy]);
+      for (let x = 0; x < w; x++) for (let y = 0; y < h; y++) {
+        if (!grid[x * h + y]) continue;
+        const edge = x === 0 || y === 0 || x === w - 1 || y === h - 1 || !grid[(x - 1) * h + y] || !grid[(x + 1) * h + y] || !grid[x * h + y - 1] || !grid[x * h + y + 1];
+        if (!edge) continue;
+        for (const [dx, dy] of offs) { const X = x + dx, Y = y + dy; if (X >= 0 && X < w && Y >= 0 && Y < h) out[X * h + Y] = 1; }
+      }
+    }
+    // trim empty columns/rows
+    let cx0 = 0, cx1 = w - 1, cy0 = h, cy1 = -1;
+    const colHas = x => { for (let y = 0; y < h; y++) if (out[x * h + y]) return true; return false; };
+    while (cx0 < w && !colHas(cx0)) cx0++;
+    while (cx1 > cx0 && !colHas(cx1)) cx1--;
+    for (let x = cx0; x <= cx1; x++) for (let y = 0; y < h; y++) if (out[x * h + y]) { if (y < cy0) cy0 = y; if (y > cy1) cy1 = y; }
+    const cols = [];
+    let cells = 0;
+    for (let x = cx0; x <= cx1; x++) {
+      const segs = [];
+      let y = cy0;
+      while (y <= cy1) {
+        if (out[x * h + y]) { const a = y; while (y <= cy1 && out[x * h + y]) y++; segs.push(a - cy0, y - 1 - cy0); cells += y - a; }
+        else y++;
+      }
+      cols.push(Int32Array.from(segs));
+    }
+    return { w: cx1 - cx0 + 1, h: cy1 - cy0 + 1, cols, ox: ox + cx0 * res, oy: oy + cy0 * res, cells, deg };
+  }
+
+  // Sheet grid: column-major Int32: >0 free run upward, <0 occupied run upward (negated)
+  function newSheet(W, H, border) {
+    const a = new Int32Array(W * H);
+    const sh = { W, H, a, placements: [], maxX: 0 };
+    for (let x = 0; x < W; x++) {
+      for (let y = 0; y < H; y++) a[x * H + y] = (x < border || x >= W - border || y < border || y >= H - border) ? -1 : 1;
+      recompute(sh, x);
+    }
+    return sh;
+  }
+  function recompute(sh, x) {
+    const H = sh.H, a = sh.a, base = x * H;
+    let run = 0, occ = null;
+    for (let y = H - 1; y >= 0; y--) {
+      const o = a[base + y] < 0;
+      if (o) { run = (occ === true ? run : 0) + 1; occ = true; a[base + y] = -run; }
+      else { run = (occ === false ? run : 0) + 1; occ = false; a[base + y] = run; }
+    }
+  }
+  function findPos(sh, m, sx, sy) {
+    const W = sh.W, H = sh.H, a = sh.a;
+    for (let x = sx; x <= W - m.w; x++) {
+      let y = x === sx ? sy : 0;
+      outer: while (y <= H - m.h) {
+        for (let c = 0; c < m.w; c++) {
+          const segs = m.cols[c], base = (x + c) * H + y;
+          for (let k = 0; k < segs.length; k += 2) {
+            const need = segs[k + 1] - segs[k] + 1;
+            const v = a[base + segs[k]];
+            if (v >= need) continue;
+            if (v < 0) { y += -v; } else { const at = base + segs[k] + v; y += v + (-a[at]); }
+            continue outer;
+          }
+        }
+        return [x, y];
+      }
+    }
+    return null;
+  }
+  function place(sh, m, x, y) {
+    const H = sh.H, a = sh.a;
+    for (let c = 0; c < m.w; c++) {
+      const segs = m.cols[c], base = (x + c) * H + y;
+      for (let k = 0; k < segs.length; k += 2) for (let q = segs[k]; q <= segs[k + 1]; q++) a[base + q] = -1;
+      recompute(sh, x + c);
+    }
+  }
+
+  function rotationsFor(mode) {
+    if (mode === 'none') return [0];
+    if (mode === '180') return [0, 180];
+    if (mode === '90') return [0, 90, 180, 270];
+    if (mode === '45') return [0, 45, 90, 135, 180, 225, 270, 315];
+    if (mode === '15') { const r = []; for (let a = 0; a < 360; a += 15) r.push(a); return r; }
+    return [0, 90, 180, 270];
+  }
+
+  // items: [{id, piece, qty, rotation}], sheet {L, W}, opts {gap, margin, res, timeLimitMs}
+  // returns {sheets:[{placements:[{id, deg, tx, ty}], usedLength, partArea}], unplaced:{id:count}}
+  function nestGroup(items, sheet, opts, progress) {
+    const res = opts.res || 1, gap = opts.gap, margin = opts.margin;
+    const W = Math.floor(sheet.L / res), H = Math.floor(sheet.W / res);
+    const border = Math.max(0, Math.round((margin - gap / 2) / res));
+    const masks = {};
+    const unplaced = {};
+    for (const it of items) {
+      masks[it.id] = rotationsFor(it.rotation).map(d => buildMask(it.piece, d, res, gap)).filter(m => m.w <= W - 2 * border && m.h <= H - 2 * border);
+      if (!masks[it.id].length) unplaced[it.id] = it.qty;
+    }
+    const pool = items.filter(it => masks[it.id].length);
+    const orders = [
+      (a, b) => b.piece.area - a.piece.area,
+      (a, b) => Math.max(b.piece.w, b.piece.h) - Math.max(a.piece.w, a.piece.h),
+      (a, b) => b.piece.w * b.piece.h - a.piece.w * a.piece.h,
+    ];
+    const t0 = Date.now();
+    let best = null;
+    const trials = opts.trials || 3;
+    for (let t = 0; t < trials; t++) {
+      if (t > 0 && Date.now() - t0 > (opts.timeLimitMs || 8000)) break;
+      const ord = pool.slice().sort(orders[t % orders.length]);
+      if (t >= orders.length) { // random adjacent swaps
+        for (let k = 0; k < ord.length; k++) if (Math.random() < 0.3 && k + 1 < ord.length) { const tmp = ord[k]; ord[k] = ord[k + 1]; ord[k + 1] = tmp; }
+      }
+      const r = runOnce(ord, masks, W, H, border, res);
+      const score = r.sheets.length * 1e9 + (r.sheets.length ? r.sheets[r.sheets.length - 1].maxX : 0);
+      if (!best || score < best.score) best = Object.assign(r, { score });
+      if (progress) progress(t + 1, trials);
+    }
+    const sheets = best ? best.sheets.map(s => ({ placements: s.placements, usedLength: Math.min(sheet.L, s.maxX * res + margin), partArea: s.partArea })) : [];
+    return { sheets, unplaced, res };
+  }
+
+  let SCORE = (p, m) => p[0] * 1e6 + p[1];
+  function setScore(f) { SCORE = f; }
+  function runOnce(ord, masks, W, H, border, res) {
+    const sheets = [];
+    const open = [];
+    for (const it of ord) {
+      const ms = masks[it.id];
+      for (let q = 0; q < it.qty; q++) {
+        let placed = false;
+        for (const sh of open) {
+          let bestP = null;
+          for (let mi = 0; mi < ms.length; mi++) {
+            const m = ms[mi], key = it.id + ':' + mi;
+            const cur = sh.cursor[key] || [0, 0];
+            if (cur === 'full') continue;
+            const p = findPos(sh, m, cur[0], cur[1]);
+            if (!p) { sh.cursor[key] = 'full'; continue; }
+            sh.cursor[key] = p;
+            const sc = SCORE(p, m); if (!bestP || sc < bestP.sc) bestP = { p, m, sc };
+          }
+          if (bestP) {
+            place(sh, bestP.m, bestP.p[0], bestP.p[1]);
+            const m = bestP.m;
+            sh.placements.push({ id: it.id, deg: m.deg, tx: bestP.p[0] * res - m.ox, ty: bestP.p[1] * res - m.oy });
+            sh.maxX = Math.max(sh.maxX, bestP.p[0] + m.w);
+            sh.partArea += it.piece.area;
+            placed = true; break;
+          }
+        }
+        if (!placed) {
+          const sh = newSheet(W, H, border); sh.cursor = {}; sh.partArea = 0;
+          sheets.push(sh); open.push(sh);
+          if (open.length > 3) { const old = open.shift(); old.a = null; }
+          q--; // retry on the new sheet
+          if (sheets.length > 500) throw new Error('Too many sheets');
+          // guard: if it cannot fit even on an empty sheet (should not happen: filtered), stop
+          const anyFit = ms.some(m => findPos(sh, m, 0, 0));
+          if (!anyFit) { q++; }
+        }
+      }
+    }
+    for (const s of sheets) s.a = null;
+    return { sheets };
+  }
+
+  // ================= COSTING =================
+  // job: {parts:[{key, name, qty, material, thickness, bends, piece(s)...}], settings}
+  function costGroup(g, nest, S, mats) {
+    const mat = mats[g.material];
+    const lk = lookup(mat, g.thickness);
+    let cutS = 0, pierces = 0, cutM = 0;
+    const per = {};
+    for (const p of g.parts) {
+      const lenM = p.cutLen / 1000;
+      const tPart = lenM / lk.speed * 60 + p.pierces * (lk.pierce + S.travelPerPierce);
+      per[p.key] = { time: tPart };
+      cutS += tPart * p.qty; pierces += p.pierces * p.qty; cutM += lenM * p.qty;
+    }
+    const nSheets = nest.sheets.length;
+    const handlingS = nSheets * S.sheetHandlingMin * 60;
+    const totalS = cutS + handlingS;
+    const sheetKg = g.sheet.L * g.sheet.W * g.thickness * 1e-9 * mat.density;
+    const sheetCost = sheetKg * mat.pricePerKg;
+    let chargedSheets = 0;
+    nest.sheets.forEach((s, i) => {
+      if (S.materialCharge === 'full' || i < nSheets - 1) chargedSheets += 1;
+      else chargedSheets += Math.min(1, (s.usedLength + S.offcutAllowance) / g.sheet.L);
+    });
+    const mk = 1 + S.materialMarkup / 100;
+    const partArea0 = g.parts.reduce((s, p) => s + p.area * p.qty, 0);
+    const partKg0 = partArea0 * g.thickness * 1e-9 * mat.density;
+    const usedSheets = nest.sheets.reduce((a, s, i) => a + (i < nSheets - 1 ? 1 : Math.min(1, (s.usedLength + S.offcutAllowance) / g.sheet.L)), 0);
+    const materialByMode = { full: nSheets * sheetCost * mk, used: usedSheets * sheetCost * mk, parts: partKg0 * mat.pricePerKg * mk };
+    const materialCost = materialByMode[S.materialCharge] != null ? materialByMode[S.materialCharge] : materialByMode.used;
+    const machineCost = totalS / 3600 * S.laserRate;
+    const gasCost = (mat.gas === 'N2' ? S.n2PerMin : 0) * totalS / 60;
+    const partArea = g.parts.reduce((s, p) => s + p.area * p.qty, 0);
+    const util = nest.sheets.length ? partArea / (nest.sheets.length * g.sheet.L * g.sheet.W) : 0;
+    return { materialByMode, usedSheets, lookup: lk, cutS, handlingS, totalS, pierces, cutM, nSheets, chargedSheets, sheetKg, sheetCost, materialCost, machineCost, gasCost, partArea, util, per, kg: partArea * g.thickness * 1e-9 * mat.density };
+  }
+
+  return { setScore, parseDXF, extractGeometry, chainLoops, partFromDXF, parseName, DEFAULT_MATERIALS, lookup, buildMask, nestGroup, costGroup, rotationsFor, bbox, areaSigned };
+}
+if (typeof module !== 'undefined') module.exports = NEST_CORE;
+
+</script>
+<script>
+{
+const C = NEST_CORE();
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const money = v => '$' + (Math.round(v * 100) / 100).toLocaleString('en-AU', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+const fmtT = s => { s = Math.round(s); const h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60); return h ? h + ' h ' + m + ' min' : m + ' min'; };
+const COLORS = ['#1240e0','#e8772e','#13a07a','#c2387a','#7a4fd6','#2a9bd1','#b8860b','#d92d20','#4b6b10','#8a5a44'];
+const SHEETS = [{L: 2400, W: 1200}, {L: 3000, W: 1500}];
+
+const DEF_RATES = {laserRate: 180, labourRate: 180, setupHours: 0.5, travelPerPierce: 0.3, sheetHandlingMin: 3, n2PerMin: 0, materialMarkup: 15, margin: 0, minCharge: 0, bendRate: 2.5, offcutAllowance: 20, gst: 10};
+const RATE_LABELS = {laserRate: 'Laser rate $/h', labourRate: 'Labour rate $/h', setupHours: 'Setup per job, hours', travelPerPierce: 'Travel per pierce, s', sheetHandlingMin: 'Load/unload per sheet, min', n2PerMin: 'Nitrogen extra $/min', materialMarkup: 'Material markup %', margin: 'Margin on total %', minCharge: 'Minimum job $', bendRate: 'Press brake $/bend', offcutAllowance: 'Offcut trim allowance mm', gst: 'GST %'};
+
+const PROC_UNITS = {each: 'Per part $', item: 'Per item $ (count on part)', min: 'Minutes (labour rate)', m2: 'Per m² both faces $', kg: 'Per kg $'};
+const DEF_PROCS = [
+  {id: 'deburr', name: 'Deburr / linish', unit: 'min', rate: 0, setup: 0, mins: 0},
+  {id: 'tap', name: 'Tapping', unit: 'item', rate: 1.5, setup: 0, mins: 0.5},
+  {id: 'csk', name: 'Countersink', unit: 'item', rate: 1.0, setup: 0, mins: 0.3},
+  {id: 'weld', name: 'Welding / fabrication', unit: 'min', rate: 0, setup: 0, mins: 0},
+  {id: 'powder', name: 'Powder coat (outsourced)', unit: 'm2', rate: 40, setup: 80, mins: 0},
+  {id: 'galv', name: 'Galvanising (outsourced)', unit: 'kg', rate: 3, setup: 100, mins: 0}
+];
+let PROCS = JSON.parse(JSON.stringify(DEF_PROCS));
+let S = Object.assign({}, DEF_RATES);
+let MATS = JSON.parse(JSON.stringify(C.DEFAULT_MATERIALS));
+try { const s = JSON.parse(localStorage.getItem('cwf-nest-cfg') || 'null'); if (s) { Object.assign(S, s.rates || {}); if (s.mats) MATS = s.mats; if (s.procs) { PROCS = s.procs; PROCS.forEach(d => { if (d.mins == null) { const df = DEF_PROCS.find(q => q.id === d.id); d.mins = df ? df.mins : 0; } if (d.id === 'powder' && d.rate === 35) d.rate = 40; if (d.id === 'galv' && d.rate === 2.5) d.rate = 3; }); } } } catch (e) {}
+const saveCfg = () => { try { localStorage.setItem('cwf-nest-cfg', JSON.stringify({rates: S, mats: MATS, procs: PROCS})); } catch (e) {} };
+
+let parts = []; let seq = 0; let last = null;
+
+// ---------- parts ----------
+function addDXF(name, text) {
+  let r;
+  try { r = C.partFromDXF(text); } catch (e) { r = {pieces: [], warnings: ['Could not read this file: ' + e.message]}; }
+  const nm = C.parseName(name);
+  const mat = nm.material || (parts.length ? parts[parts.length - 1].material : 'Mild steel');
+  const p = {key: 'k' + (++seq), name: nm.name, qty: nm.qty || 1, material: mat, thickness: nm.thickness || (parts.length ? parts[parts.length - 1].thickness : 3), bends: 0, rotation: '90', procs: [], pieces: r.pieces, warnings: r.warnings};
+  sum(p); parts.push(p);
+}
+function sum(p) {
+  p.cutLen = p.pieces.reduce((s, x) => s + x.cutLen, 0);
+  p.pierces = p.pieces.reduce((s, x) => s + x.pierces, 0);
+  p.area = p.pieces.reduce((s, x) => s + x.area, 0);
+}
+function thumb(p, color) {
+  if (!p.pieces.length) return '';
+  const pc = p.pieces[0], b = C.bbox(pc.outer), w = b[2] - b[0] || 1, h = b[3] - b[1] || 1;
+  const sc = Math.min(44 / w, 32 / h);
+  const ring = r => 'M' + r.map(([x, y]) => ((x - b[0]) * sc + 2).toFixed(1) + ' ' + ((b[3] - y) * sc + 2).toFixed(1)).join('L') + 'Z';
+  return `<svg viewBox="0 0 48 36" aria-hidden="true"><path fill-rule="evenodd" fill="${color}" fill-opacity=".25" stroke="${color}" stroke-width="1" d="${[pc.outer].concat(pc.holes).map(ring).join('')}"/></svg>`;
+}
+function renderParts() {
+  const tb = $('partsT').tBodies[0];
+  if (!parts.length) { tb.innerHTML = `<tr><td colspan="8" class="empty">No parts yet. Drop DXF files above.</td></tr>`; return; }
+  tb.innerHTML = parts.map((p, i) => {
+    const matOpts = Object.keys(MATS).map(m => `<option${m === p.material ? ' selected' : ''}>${esc(m)}</option>`).join('');
+    const rot = [['90','90° steps'],['180','180° only'],['none','None'],['45','45° steps'],['15','15° steps']].map(([v, l]) => `<option value="${v}"${v === p.rotation ? ' selected' : ''}>${l}</option>`).join('');
+    const size = p.pieces.length ? p.pieces.map(x => Math.round(x.w) + '×' + Math.round(x.h)).join(', ') + ' mm' : '';
+    const w = p.warnings.length ? `<div class="warn${p.pieces.length ? '' : ' bad'}">${p.warnings.map(esc).join(' ')}</div>` : '';
+    const pid = id => PROCS.find(q => q.id === id);
+    const chips = (p.procs || []).filter(x => pid(x.id)).map(x => { const d = pid(x.id); const needN = d.unit === 'item' || d.unit === 'min';
+      return `<span class="chip">${esc(d.name)}${needN ? `<input type="number" min="0" step="any" data-pc="${esc(x.id)}" value="${x.n}" aria-label="${d.unit === 'item' ? 'Count per part' : 'Minutes per part'}"><span class="mut">${d.unit === 'item' ? 'per part' : 'min each'}</span>` : ''}<button class="x" data-prdel="${esc(x.id)}" aria-label="Remove ${esc(d.name)}">×</button></span>`; }).join('');
+    const avail = PROCS.filter(d => !(p.procs || []).some(x => x.id === d.id));
+    const add = avail.length ? `<select data-padd aria-label="Add a secondary process"><option value="">+ Secondary process</option>${avail.map(d => `<option value="${esc(d.id)}">${esc(d.name)}</option>`).join('')}</select>` : '';
+    return `<tr class="prow" data-k="${p.key}"><td>${thumb(p, COLORS[i % COLORS.length])}</td><td><div class="nm">${esc(p.name)}</div><div class="warn">${size} · ${(p.cutLen / 1000).toFixed(2)} m cut · ${p.pierces} pierces</div>${w}</td>
+    <td><input class="qn" data-f="qty" type="number" min="0" step="1" value="${p.qty}" aria-label="Quantity"></td>
+    <td><select data-f="material" aria-label="Material">${matOpts}</select></td>
+    <td><input class="t" data-f="thickness" type="number" min="0.5" step="0.1" value="${p.thickness}" aria-label="Thickness"></td>
+    <td><input class="b" data-f="bends" type="number" min="0" step="1" value="${p.bends}" aria-label="Bends per part"></td>
+    <td><select data-f="rotation" aria-label="Rotation">${rot}</select></td>
+    <td><button class="x" data-del="${p.key}" aria-label="Remove part">×</button></td></tr>
+    <tr class="pr" data-k="${p.key}"><td colspan="8"><div class="chips">${chips}${add}</div></td></tr>`;
+  }).join('');
+}
+$('partsT').addEventListener('change', e => {
+  const tr = e.target.closest('tr'); if (!tr) return;
+  const p = parts.find(x => x.key === tr.dataset.k); if (!p) return;
+  if (e.target.hasAttribute('data-padd')) { const id = e.target.value; if (id) { p.procs.push({id, n: 1}); renderParts(); reprice(); } return; }
+  if (e.target.dataset.pc) { const x = p.procs.find(q => q.id === e.target.dataset.pc); if (x) x.n = Math.max(0, +e.target.value || 0); reprice(); return; }
+  const f = e.target.dataset.f; if (!f) return;
+  p[f] = (f === 'material' || f === 'rotation') ? e.target.value : Math.max(0, +e.target.value || 0);
+  if (f === 'material') renderParts();
+  stale();
+});
+$('partsT').addEventListener('click', e => {
+  const pd = e.target.dataset.prdel;
+  if (pd) { const p = parts.find(x => x.key === e.target.closest('tr').dataset.k); p.procs = p.procs.filter(x => x.id !== pd); renderParts(); reprice(); return; }
+  const k = e.target.dataset.del; if (!k) return;
+  parts = parts.filter(p => p.key !== k); renderParts(); stale();
+});
+$('clearAll').onclick = () => { parts = []; $('sampleNote').hidden = true; renderParts(); stale(); };
+function readFiles(fl) {
+  const fs = [...fl].filter(f => /\.dxf$/i.test(f.name)); if (!fs.length) return;
+  $('sampleNote').hidden = true;
+  Promise.all(fs.map(f => f.text().then(t => [f.name, t]))).then(arr => { arr.forEach(([n, t]) => addDXF(n, t)); renderParts(); stale(); });
+}
+$('fileIn').onchange = e => { readFiles(e.target.files); e.target.value = ''; };
+const dz = $('drop');
+dz.addEventListener('dragover', e => { e.preventDefault(); dz.classList.add('on'); });
+dz.addEventListener('dragleave', () => dz.classList.remove('on'));
+dz.addEventListener('drop', e => { e.preventDefault(); dz.classList.remove('on'); readFiles(e.dataTransfer.files); });
+
+// ---------- settings ----------
+SHEETS.forEach((s, i) => $('sheetSel').insertAdjacentHTML('beforeend', `<option value="${i}">${s.L} × ${s.W}</option>`));
+function renderCfg() {
+  $('rates').innerHTML = Object.keys(DEF_RATES).map(k => `<label>${RATE_LABELS[k]}<input data-r="${k}" type="number" step="any" value="${S[k]}"></label>`).join('');
+  $('mats').innerHTML = Object.entries(MATS).map(([m, d]) => `<div class="mat" data-m="${esc(m)}"><h3>${esc(m)}</h3>
+    <div class="row2"><label>Density kg/m³<input data-x="density" type="number" step="any" value="${d.density}"></label><label>Price $/kg<input data-x="pricePerKg" type="number" step="any" value="${d.pricePerKg}"></label></div>
+    <table class="mt"><thead><tr><th>Thick mm</th><th>Speed m/min</th><th>Pierce s</th></tr></thead><tbody>${d.table.map((r, i) => `<tr>${r.map((v, j) => `<td><input data-row="${i}" data-col="${j}" type="number" step="any" value="${v}" aria-label="${['Thickness','Speed','Pierce'][j]}"></td>`).join('')}</tr>`).join('')}</tbody></table></div>`).join('');
+}
+$('rates').addEventListener('change', e => { const k = e.target.dataset.r; if (k) { S[k] = +e.target.value || 0; saveCfg(); stale(); } });
+$('mats').addEventListener('change', e => {
+  const box = e.target.closest('.mat'); if (!box) return; const d = MATS[box.dataset.m];
+  if (e.target.dataset.x) d[e.target.dataset.x] = +e.target.value || 0;
+  else { d.table[+e.target.dataset.row][+e.target.dataset.col] = +e.target.value || 0; d.table.sort((a, b) => a[0] - b[0]); }
+  saveCfg(); stale();
+});
+$('resetCfg').onclick = () => { S = Object.assign({}, DEF_RATES); MATS = JSON.parse(JSON.stringify(C.DEFAULT_MATERIALS)); PROCS = JSON.parse(JSON.stringify(DEF_PROCS)); saveCfg(); renderCfg(); renderProcs(); renderParts(); stale(); $('cfgMsg').textContent = 'Defaults restored.'; };
+['gap','margin','sheetSel','effort'].forEach(id => $(id).addEventListener('change', stale));
+$('charge').addEventListener('change', reprice);
+function reprice() { if (last) { last = price(last.results); renderResult(); } }
+const MODE_LABEL = {full: 'Full sheets needed', used: 'Sheet used (last sheet by length)'};
+function renderProcs() {
+  $('procT').innerHTML = `<thead><tr><th>Process</th><th>Charged</th><th>Rate $</th><th>Setup $/job</th><th>Shop time min</th><th></th></tr></thead><tbody>` + PROCS.map((d, i) => `<tr data-i="${i}"><td><input data-k="name" value="${esc(d.name)}" aria-label="Process name"></td>
+    <td><select data-k="unit" aria-label="Charged by">${Object.entries(PROC_UNITS).map(([u, l]) => `<option value="${u}"${u === d.unit ? ' selected' : ''}>${l}</option>`).join('')}</select></td>
+    <td>${d.unit === 'min' ? '<span class="mut">labour rate</span>' : `<input data-k="rate" type="number" step="any" value="${d.rate}" aria-label="Rate">`}</td>
+    <td><input data-k="setup" type="number" step="any" value="${d.setup}" aria-label="Setup per job"></td>
+    <td>${d.unit === 'min' ? '<span class="mut">as entered</span>' : `<input data-k="mins" type="number" step="any" value="${d.mins || 0}" aria-label="${d.unit === 'item' ? 'Minutes per item' : 'Minutes per part'}">`}</td>
+    <td><button class="x" data-pi="${i}" aria-label="Delete process">×</button></td></tr>`).join('') + '</tbody>';
+}
+$('procT').addEventListener('change', e => { const tr = e.target.closest('tr'); if (!tr || tr.dataset.i == null) return; const d = PROCS[+tr.dataset.i], k = e.target.dataset.k;
+  d[k] = (k === 'name' || k === 'unit') ? e.target.value : (+e.target.value || 0); saveCfg(); if (k === 'unit') renderProcs(); renderParts(); reprice(); });
+$('procT').addEventListener('click', e => { const i = e.target.dataset.pi; if (i == null) return; const id = PROCS[+i].id; PROCS.splice(+i, 1); parts.forEach(p => p.procs = (p.procs || []).filter(x => x.id !== id)); saveCfg(); renderProcs(); renderParts(); reprice(); });
+$('addProc').onclick = () => { PROCS.push({id: 'p' + Date.now().toString(36), name: 'New process', unit: 'each', rate: 0, setup: 0, mins: 0}); saveCfg(); renderProcs(); renderParts(); };
+function procCost(p, g) {
+  let each = 0; const used = [], det = [];
+  for (const x of (p.procs || [])) {
+    const d = PROCS.find(q => q.id === x.id); if (!d) continue; used.push(d.id);
+    let e = 0, basis = '';
+    if (d.unit === 'each') { e = d.rate; basis = money(d.rate) + ' per part'; }
+    else if (d.unit === 'item') { e = d.rate * x.n; basis = x.n + ' × ' + money(d.rate); }
+    else if (d.unit === 'min') { e = x.n / 60 * S.labourRate; basis = x.n + ' min at ' + money(S.labourRate) + '/h'; }
+    else if (d.unit === 'm2') { const m2 = p.area * 2 / 1e6; e = d.rate * m2; basis = m2.toFixed(3) + ' m² × ' + money(d.rate); }
+    else if (d.unit === 'kg') { const kg = p.area * g.thickness * 1e-9 * MATS[g.material].density; e = d.rate * kg; basis = kg.toFixed(2) + ' kg × ' + money(d.rate); }
+    const mins = d.unit === 'min' ? x.n : d.unit === 'item' ? (d.mins || 0) * x.n : (d.mins || 0);
+    each += e; det.push({id: d.id, name: d.name, each: e, basis, mins});
+  }
+  return {each, used, det};
+}
+function stale() { if (last) { $('pSub').textContent = 'Changed since last run: press Nest and price again.'; } }
+
+// ---------- nesting via worker ----------
+const workerSrc = `const C=(${NEST_CORE.toString()})();onmessage=e=>{const d=e.data;try{const r=C.nestGroup(d.items,d.sheet,d.opts,(a,b)=>postMessage({p:a/b}));postMessage({done:r});}catch(err){postMessage({err:String(err.message||err)});}};`;
+let worker = null;
+try { worker = new Worker(URL.createObjectURL(new Blob([workerSrc], {type: 'text/javascript'}))); } catch (e) { worker = null; }
+function nestAsync(items, sheet, opts, onP) {
+  if (!worker) return new Promise(res => setTimeout(() => res(C.nestGroup(items, sheet, opts)), 20));
+  return new Promise((res, rej) => {
+    worker.onmessage = e => { if (e.data.p != null) onP(e.data.p); else if (e.data.err) rej(new Error(e.data.err)); else res(e.data.done); };
+    worker.postMessage({items, sheet, opts});
+  });
+}
+
+async function run() {
+  const act = parts.filter(p => p.qty > 0 && p.pieces.length);
+  if (!act.length) { $('pSub').textContent = 'Add parts with a quantity first.'; return; }
+  $('run').disabled = true;
+  const groups = {};
+  for (const p of act) { const k = p.material + '|' + p.thickness; (groups[k] = groups[k] || {material: p.material, thickness: p.thickness, parts: []}).parts.push(p); }
+  const gl = Object.values(groups);
+  const sizes = $('sheetSel').value === 'auto' ? SHEETS : [SHEETS[+$('sheetSel').value]];
+  const steps = gl.length * sizes.length; let done = 0;
+  const trials = +$('effort').value;
+  const results = [];
+  try {
+    for (const g of gl) {
+      const gap = Math.max(+$('gap').value || 0, g.thickness), margin = +$('margin').value || 0;
+      const items = [];
+      g.parts.forEach(p => p.pieces.forEach((pc, i) => items.push({id: p.key + '#' + i, piece: {outer: pc.outer, holes: pc.holes, area: pc.area, w: pc.w, h: pc.h}, qty: p.qty, rotation: p.rotation})));
+      let best = null;
+      for (const sheet of sizes) {
+        $('progTxt').textContent = `${g.thickness} mm ${g.material}, ${sheet.L}×${sheet.W}`;
+        const nest = await nestAsync(items, sheet, {gap, margin, res: 1, trials, timeLimitMs: trials * 3000}, f => { $('progBar').style.width = ((done + f) / steps * 100) + '%'; });
+        done++; $('progBar').style.width = (done / steps * 100) + '%';
+        const gg = Object.assign({}, g, {sheet});
+        const cost = C.costGroup(gg, nest, Object.assign({materialCharge: $('charge').value}, S), MATS);
+        const unpl = Object.values(nest.unplaced).reduce((a, b) => a + b, 0);
+        const score = unpl * 1e9 + cost.materialCost + cost.machineCost;
+        if (!best || score < best.score) best = {g: gg, nest, cost, score, gap, unpl};
+      }
+      results.push(best);
+    }
+  } catch (e) { $('pSub').textContent = 'Nesting failed: ' + e.message; $('run').disabled = false; return; }
+  $('run').disabled = false; $('progTxt').textContent = 'Done';
+  last = price(results); renderResult();
+}
+$('run').onclick = run;
+$('cmp').addEventListener('click', e => { const m = e.target.dataset.mode; if (m) { $('charge').value = m; reprice(); } });
+
+// ---------- pricing ----------
+function price(results, mode) {
+  mode = mode || $('charge').value;
+  const all = results.flatMap(r => r.g.parts);
+  const totalQty = all.reduce((s, p) => s + p.qty, 0);
+  const setup = S.setupHours * S.labourRate;
+  const lines = [];
+  let mat = 0, laser = 0, bend = 0, secs = 0, sheets = 0, kg = 0, cutM = 0, pierces = 0, proc = 0;
+  const useQty = {}, procs = {}; let procMins = 0;
+  for (const r of results) for (const p of r.g.parts) for (const x of (p.procs || [])) useQty[x.id] = (useQty[x.id] || 0) + p.qty;
+  for (const r of results) {
+    const c = Object.assign({}, r.cost, {materialCost: r.cost.materialByMode[mode]}), g = r.g;
+    const tSum = g.parts.reduce((s, p) => s + c.per[p.key].time * p.qty, 0) || 1;
+    const aSum = g.parts.reduce((s, p) => s + p.area * p.qty, 0) || 1;
+    for (const p of g.parts) {
+      const unplaced = p.pieces.reduce((s, _, i) => s + (r.nest.unplaced[p.key + '#' + i] || 0), 0);
+      const lm = (c.machineCost + c.gasCost) * c.per[p.key].time * p.qty / tSum;
+      const lmat = c.materialCost * p.area * p.qty / aSum;
+      const lb = p.bends * p.qty * S.bendRate;
+      const ls = setup * p.qty / (totalQty || 1);
+      const pc = procCost(p, g);
+      let lp = pc.each * p.qty;
+      for (const id of pc.used) { const d = PROCS.find(q => q.id === id); if (d && d.setup) lp += d.setup * p.qty / useQty[id]; }
+      for (const dd of pc.det) { const P = procs[dd.id] = procs[dd.id] || {name: dd.name, setup: (PROCS.find(q => q.id === dd.id) || {}).setup || 0, rows: [], total: 0}; P.rows.push({part: p.name, basis: dd.basis, each: dd.each, qty: p.qty, total: dd.each * p.qty, mins: dd.mins * p.qty}); P.total += dd.each * p.qty; P.mins = (P.mins || 0) + dd.mins * p.qty; procMins += dd.mins * p.qty; }
+      proc += lp;
+      const names = (p.procs || []).map(x => { const d = PROCS.find(q => q.id === x.id); if (!d) return ''; return d.unit === 'item' ? `${d.name} ×${x.n}` : d.unit === 'min' ? `${d.name} ${x.n} min` : d.name; }).filter(Boolean);
+      const procEach = pc.det.map(d => ({name: d.name, each: d.each}));
+      lines.push({p, g, procEach, procEachTotal: pc.each, laser: lm, mat: lmat, bend: lb, setup: ls, proc: lp, procNames: names, base: lm + lmat + lb + ls + lp, unplaced, timeEach: c.per[p.key].time});
+    }
+    mat += c.materialCost; laser += c.machineCost + c.gasCost; secs += c.totalS; sheets += c.nSheets; kg += c.kg; cutM += c.cutM; pierces += c.pierces;
+    bend += g.parts.reduce((s, p) => s + p.bends * p.qty * S.bendRate, 0);
+  }
+  Object.values(procs).forEach(P => P.total += P.setup);
+  const sub = mat + laser + bend + setup + proc;
+  let total = sub * (1 + S.margin / 100);
+  const minUp = total < S.minCharge ? S.minCharge / total : 1; total *= minUp;
+  const k = total / (sub || 1);
+  lines.forEach(l => { l.total = l.base * k; l.each = l.p.qty ? l.total / l.p.qty : 0; });
+  return {mode, procs, procMins, results, lines, mat, laser, bend, setup, proc, sub, total, gst: total * S.gst / 100, secs, sheets, kg, cutM, pierces, minApplied: minUp > 1, when: new Date()};
+}
+
+function drawSheet(cv, r, sh) {
+  const L = r.g.sheet.L, W = r.g.sheet.W;
+  const cw = cv.clientWidth || 600, sc = cw / L, ch = Math.round(W * sc);
+  const dpr = window.devicePixelRatio || 1;
+  cv.width = cw * dpr; cv.height = ch * dpr; cv.style.height = ch + 'px';
+  const x = cv.getContext('2d'); x.scale(dpr, dpr);
+  const cs = getComputedStyle(document.body);
+  x.fillStyle = cs.backgroundColor === 'rgb(10, 13, 24)' ? '#1b2136' : '#e6e9f1'; const pr = $('sheetProbe'); if (pr) x.fillStyle = getComputedStyle(pr).backgroundColor; x.fillRect(0, 0, cw, ch);
+  // used length
+  x.fillStyle = 'rgba(18,64,224,.06)'; x.fillRect(0, 0, sh.usedLength * sc, ch);
+  const idx = {}; parts.forEach((p, i) => idx[p.key] = i);
+  const pieceOf = id => { const [k, i] = id.split('#'); const p = parts.find(q => q.key === k); return [p, p ? p.pieces[+i] : null]; };
+  for (const pl of sh.placements) {
+    const [p, pc] = pieceOf(pl.id); if (!pc) continue;
+    const col = COLORS[(idx[p.key] || 0) % COLORS.length];
+    const a = pl.deg * Math.PI / 180, ca = Math.cos(a), sa = Math.sin(a);
+    x.beginPath();
+    for (const ring of [pc.outer].concat(pc.holes)) {
+      ring.forEach(([px, py], j) => { const X = (px * ca - py * sa + pl.tx) * sc, Y = (W - (px * sa + py * ca + pl.ty)) * sc; j ? x.lineTo(X, Y) : x.moveTo(X, Y); });
+      x.closePath();
+    }
+    x.fillStyle = col + '55'; x.fill('evenodd'); x.strokeStyle = col; x.lineWidth = 0.8; x.stroke();
+  }
+}
+
+function renderResult() {
+  const R = last;
+  $('pTotal').textContent = money(R.total);
+  $('pSub').innerHTML = `${money(R.total + R.gst)} inc GST · ${R.sheets} sheet${R.sheets === 1 ? '' : 's'} · ${fmtT(R.secs)} on the laser`;
+  $('kv').innerHTML = [['Material', money(R.mat)], ['Laser time', money(R.laser)], ['Setup', money(R.setup)], ['Bending', money(R.bend)], ['Secondary', money(R.proc)], ['Secondary time', fmtT(R.procMins * 60)], ['Cut length', R.cutM.toFixed(1) + ' m'], ['Pierces', R.pierces.toLocaleString('en-AU')], ['Part weight', R.kg.toFixed(1) + ' kg']]
+    .map(([a, b]) => `<div><span>${a}</span><b>${b}</b></div>`).join('');
+  const flags = [];
+  R.lines.filter(l => l.unplaced).forEach(l => flags.push(`<b>${esc(l.p.name)}</b>: ${l.unplaced} off do not fit on ${l.g.sheet.L}×${l.g.sheet.W} and are not priced for material. Add a bigger sheet size or check the part.`));
+  R.results.forEach(r => { if (r.cost.lookup.beyond) flags.push(`${r.g.thickness} mm ${esc(r.g.material)} is thicker than the cutting table: speed taken from the thickest row.`); });
+  if (R.minApplied) flags.push('Minimum job charge applied.');
+  $('flags').innerHTML = flags.map(f => `<p class="bad" style="font-size:14px;margin:4px 0">${f}</p>`).join('');
+  const cmp = ['full', 'used'].map(m => { const q = m === R.mode ? R : price(R.results, m); return {m, mat: q.mat, total: q.total}; });
+  $('cmp').innerHTML = `<thead><tr><th>Material charged as</th><th class="num">Material</th><th class="num">Job ex GST</th><th></th></tr></thead><tbody>` + cmp.map(c => `<tr${c.m === R.mode ? ' class="on"' : ''}><td>${MODE_LABEL[c.m]}</td><td class="num">${money(c.mat)}</td><td class="num">${money(c.total)}</td><td>${c.m === R.mode ? '<b>In quote</b>' : `<button class="use" data-mode="${c.m}">Use</button>`}</td></tr>`).join('') + '</tbody>';
+  const sheetsKg = R.results.reduce((a, r) => a + r.cost.nSheets * r.cost.sheetKg, 0);
+  $('cmpNote').textContent = `Sheets needed weigh ${sheetsKg.toFixed(1)} kg; the parts weigh ${R.kg.toFixed(1)} kg, so ${(sheetsKg - R.kg).toFixed(1)} kg is offcut and skeleton.`;
+  const PL = Object.values(R.procs);
+  $('secBox').hidden = !PL.length;
+  $('secT').innerHTML = `<thead><tr><th>Process</th><th>Part</th><th>Worked out as</th><th class="num">Each</th><th class="num">Qty</th><th class="num">Time</th><th class="num">Total</th></tr></thead><tbody>` +
+    PL.map(P => P.rows.map(r => `<tr><td>${esc(P.name)}</td><td>${esc(r.part)}</td><td>${esc(r.basis)}</td><td class="num">${money(r.each)}</td><td class="num">${r.qty}</td><td class="num">${r.mins ? fmtT(r.mins * 60) : '–'}</td><td class="num">${money(r.total)}</td></tr>`).join('') +
+      (P.setup ? `<tr><td>${esc(P.name)}</td><td colspan="5">Setup, once per job</td><td class="num">${money(P.setup)}</td></tr>` : '')).join('') +
+    `<tr class="tot"><td colspan="5">Secondary processes total</td><td class="num">${fmtT(R.procMins * 60)}</td><td class="num">${money(R.proc)}</td></tr></tbody>`;
+  // sheets
+  const box = $('sheets'); box.innerHTML = '';
+  R.results.forEach(r => r.nest.sheets.forEach((sh, i) => {
+    const d = document.createElement('div'); d.className = 'sh';
+    const util = sh.partArea / (r.g.sheet.L * r.g.sheet.W) * 100;
+    d.innerHTML = `<h3>${r.g.thickness} mm ${esc(r.g.material)} · sheet ${i + 1} of ${r.nest.sheets.length} · ${r.g.sheet.L}×${r.g.sheet.W} · ${sh.placements.length} parts · ${util.toFixed(0)}% of sheet is parts · ${Math.round(sh.usedLength)} mm used</h3><canvas></canvas>`;
+    box.appendChild(d); drawSheet(d.querySelector('canvas'), r, sh);
+  }));
+  // quote table
+  $('qT').innerHTML = `<thead><tr><th>Part</th><th>Material</th><th class="num">Qty</th><th class="num">Laser each</th><th class="num">Secondary each</th><th class="num">Price each</th><th class="num">Line total</th></tr></thead><tbody>` +
+    R.lines.map(l => `<tr><td>${esc(l.p.name)}${l.procEach.length ? `<div class="mut" style="font-size:13px">${l.procEach.map(d => esc(d.name) + ' ' + money(d.each)).join(', ')}</div>` : ''}</td><td>${l.g.thickness} mm ${esc(l.g.material)}</td><td class="num">${l.p.qty}</td><td class="num">${Math.round(l.timeEach)} s</td><td class="num">${l.procEach.length ? money(l.procEachTotal) : '–'}</td><td class="num">${money(l.each)}</td><td class="num">${money(l.total)}</td></tr>`).join('') +
+    `<tr class="tot"><td colspan="6">Total ex GST</td><td class="num">${money(R.total)}</td></tr><tr class="tot"><td colspan="6">GST</td><td class="num">${money(R.gst)}</td></tr><tr class="tot"><td colspan="6">Total inc GST</td><td class="num">${money(R.total + R.gst)}</td></tr></tbody>`;
+  ['dlQuote', 'dlCsv', 'copyQ'].forEach(id => $(id).disabled = false);
+}
+let rsz; new ResizeObserver(() => { clearTimeout(rsz); rsz = setTimeout(() => { if (last) { const cvs = document.querySelectorAll('#sheets canvas'); let n = 0; last.results.forEach(r => r.nest.sheets.forEach(sh => { if (cvs[n]) drawSheet(cvs[n], r, sh); n++; })); } }, 150); }).observe($('sheets'));
+
+// ---------- outputs ----------
+let dl = null;
+if (window.claude && window.claude.use) window.claude.use('downloads').then(d => { dl = d; }).catch(() => {});
+async function saveFile(filename, data) {
+  if (dl) {
+    try { await dl.save({filename, data}); $('msg').textContent = 'Saved ' + filename; return; }
+    catch (e) { if (e && e.code === 'declined') { $('msg').textContent = 'Save cancelled.'; return; } }
+  }
+  try {
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([data])); a.download = filename; document.body.appendChild(a); a.click(); a.remove();
+    $('msg').textContent = 'Saved ' + filename;
+  } catch (e) { $('msg').textContent = 'Saving is not available here. Use Copy quote text instead.'; }
+}
+const fname = ext => ($('jobName').value.trim() || 'Job').replace(/[^\w .-]+/g, '') + ext;
+function quoteText() {
+  const R = last, j = $('jobName').value;
+  return [`Quote: ${j}`, `Date: ${R.when.toLocaleDateString('en-AU')}`, '', ...R.lines.map(l => `${l.p.name} | ${l.g.thickness}mm ${l.g.material} | ${l.p.qty} off | ${money(l.each)} each | ${money(l.total)}`), '', `Total ex GST: ${money(R.total)}`, `GST: ${money(R.gst)}`, `Total inc GST: ${money(R.total + R.gst)}`].join('\n');
+}
+$('copyQ').onclick = () => { navigator.clipboard.writeText(quoteText()).then(() => $('msg').textContent = 'Quote copied.', () => $('msg').textContent = 'Copy was blocked by the browser.'); };
+$('dlCsv').onclick = () => {
+  const R = last, q = v => '"' + String(v).replace(/"/g, '""') + '"';
+  const rows = [['Part', 'Material', 'Thickness mm', 'Qty', 'Cut length m each', 'Pierces each', 'Laser s each', 'Bends each', 'Material $', 'Laser $', 'Bending $', 'Setup $', 'Secondary processes', 'Secondary each $', 'Secondary $', 'Price each $', 'Line total $']]
+    .concat(R.lines.map(l => [l.p.name, l.g.material, l.g.thickness, l.p.qty, (l.p.cutLen / 1000).toFixed(3), l.p.pierces, l.timeEach.toFixed(1), l.p.bends, l.mat.toFixed(2), l.laser.toFixed(2), l.bend.toFixed(2), l.setup.toFixed(2), l.procNames.join('; '), l.procEachTotal.toFixed(2), l.proc.toFixed(2), l.each.toFixed(2), l.total.toFixed(2)]));
+  rows.push([], ['Total ex GST', '', '', '', '', '', '', '', R.mat.toFixed(2), R.laser.toFixed(2), R.bend.toFixed(2), R.setup.toFixed(2), 'Secondary time ' + fmtT(R.procMins * 60), '', R.proc.toFixed(2), '', R.total.toFixed(2)]);
+  saveFile(fname(' quote.csv'), rows.map(r => r.map(q).join(',')).join('\r\n'));
+};
+$('dlQuote').onclick = () => {
+  const R = last, j = esc($('jobName').value);
+  const imgs = [...document.querySelectorAll('#sheets .sh')].map(d => `<figure><figcaption>${d.querySelector('h3').innerHTML}</figcaption><img src="${d.querySelector('canvas').toDataURL('image/png')}"></figure>`).join('');
+  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Quote ${j}</title><style>body{font:14px/1.5 Arial,sans-serif;color:#111;max-width:900px;margin:30px auto;padding:0 20px}h1{color:#1240e0;margin:0}table{width:100%;border-collapse:collapse;margin:16px 0}th,td{border-bottom:1px solid #ccc;padding:6px;text-align:left}td.n,th.n{text-align:right}tr.t td{font-weight:bold;border:0}img{width:100%;border:1px solid #ccc}figure{margin:16px 0;break-inside:avoid}figcaption{font-size:12px;color:#555}</style></head><body>
+<h1>Quote: ${j}</h1><p>Coded Welding and Fabrication · ${R.when.toLocaleDateString('en-AU')}</p>
+<table><tr><th>Part</th><th>Material</th><th class="n">Qty</th><th class="n">Secondary each</th><th class="n">Each</th><th class="n">Total</th></tr>${R.lines.map(l => `<tr><td>${esc(l.p.name)}${l.procEach.length ? `<br><small>${l.procEach.map(d => esc(d.name) + ' ' + money(d.each)).join(', ')}</small>` : ''}</td><td>${l.g.thickness} mm ${esc(l.g.material)}</td><td class="n">${l.p.qty}</td><td class="n">${l.procEach.length ? money(l.procEachTotal) : '–'}</td><td class="n">${money(l.each)}</td><td class="n">${money(l.total)}</td></tr>`).join('')}
+<tr class="t"><td colspan="5">Total ex GST</td><td class="n">${money(R.total)}</td></tr><tr class="t"><td colspan="5">GST</td><td class="n">${money(R.gst)}</td></tr><tr class="t"><td colspan="5">Total inc GST</td><td class="n">${money(R.total + R.gst)}</td></tr></table>
+${Object.values(R.procs).length ? `<h2>Secondary processes</h2><table><tr><th>Process</th><th>Part</th><th>Worked out as</th><th class="n">Each</th><th class="n">Qty</th><th class="n">Time</th><th class="n">Total</th></tr>${Object.values(R.procs).map(P => P.rows.map(r => `<tr><td>${esc(P.name)}</td><td>${esc(r.part)}</td><td>${esc(r.basis)}</td><td class="n">${money(r.each)}</td><td class="n">${r.qty}</td><td class="n">${r.mins ? fmtT(r.mins * 60) : '–'}</td><td class="n">${money(r.total)}</td></tr>`).join('') + (P.setup ? `<tr><td>${esc(P.name)}</td><td colspan="5">Setup, once per job</td><td class="n">${money(P.setup)}</td></tr>` : '')).join('')}<tr class="t"><td colspan="5">Secondary processes total</td><td class="n">${fmtT(R.procMins * 60)}</td><td class="n">${money(R.proc)}</td></tr></table><p>Secondary processes are included in the part prices above.</p>` : ''}
+<p>Material charged as: ${MODE_LABEL[R.mode].toLowerCase()}.</p>
+<h2>Nesting</h2><p>${R.sheets} sheet(s), ${fmtT(R.secs)} laser time, ${R.cutM.toFixed(1)} m cut, ${R.pierces} pierces.</p>${imgs}</body></html>`;
+  saveFile(fname(' quote.html'), html);
+};
+
+// ---------- save / open job ----------
+$('saveJob').onclick = () => saveFile(fname('.json'), JSON.stringify({v: 1, name: $('jobName').value, parts: parts.map(p => ({name: p.name, qty: p.qty, material: p.material, thickness: p.thickness, bends: p.bends, rotation: p.rotation, procs: p.procs, pieces: p.pieces, warnings: p.warnings})), job: {gap: $('gap').value, margin: $('margin').value, charge: $('charge').value, sheet: $('sheetSel').value}}));
+$('openJob').onclick = () => $('openFile').click();
+$('openFile').onchange = e => {
+  const f = e.target.files[0]; if (!f) return;
+  f.text().then(t => {
+    try {
+      const d = JSON.parse(t); $('jobName').value = d.name || 'Job';
+      parts = (d.parts || []).map(p => { const q = Object.assign({key: 'k' + (++seq), warnings: [], procs: []}, p); sum(q); return q; });
+      if (d.job) { $('gap').value = d.job.gap; $('margin').value = d.job.margin; $('charge').value = d.job.charge; $('sheetSel').value = d.job.sheet; }
+      $('sampleNote').hidden = true; last = null; renderParts(); $('msg').textContent = 'Opened ' + f.name;
+    } catch (err) { $('msg').textContent = 'That file is not a saved job.'; }
+  });
+  e.target.value = '';
+};
+
+// ---------- start ----------
+renderCfg(); renderProcs();
+try { const sm = JSON.parse($('sampleData').textContent); sm.forEach(s => addDXF(s.name, s.dxf)); } catch (e) {}
+if (parts[0]) parts[0].procs = [{id: 'deburr', n: 0.5}];
+if (parts[1]) parts[1].procs = [{id: 'tap', n: 4}];
+renderParts();
+run();
+}
+</script>
+</body>
+</html>
