@@ -92,15 +92,15 @@ h2{font-size:20px;margin-bottom:10px}
     <input id="fileIn" type="file" accept=".dxf,.DXF" multiple hidden>
   </div>
   <p class="mut" id="sampleNote" hidden style="font-size:13px;margin:0 0 8px">Example job: three of your bracket DXFs. Drop your own files to add to it, or clear it.</p>
-  <div class="scroll"><table class="parts" id="partsT"><thead><tr><th></th><th>Part</th><th>Qty</th><th>Material</th><th>Thick mm</th><th>Bends</th><th>Rotate</th><th></th></tr></thead><tbody></tbody></table></div>
+  <div class="scroll"><table class="parts" id="partsT"><thead><tr><th></th><th>Part</th><th>Qty</th><th>Material</th><th>Thick mm</th><th>Rotate</th><th></th></tr></thead><tbody></tbody></table></div>
   <div class="go" style="margin-top:10px"><button id="clearAll">Clear all parts</button></div>
 
   <h2 style="margin-top:22px">Job settings</h2>
   <div class="set">
     <label>Sheet size<select id="sheetSel"><option value="auto">Cheapest of my sizes</option></select></label>
-    <label>Part gap mm<input id="gap" type="number" step="0.5" min="0" value="3"></label>
+    <label>Part gap mm<input id="gap" type="number" step="0.5" min="0" value="10"></label>
     <label>Edge margin mm<input id="margin" type="number" step="1" min="0" value="10"></label>
-    <label>Charge material<select id="charge"><option value="full">Full sheets needed</option><option value="used" selected>Sheet used (last sheet by length)</option></select></label>
+    <label>Charge material<select id="charge"><option value="auto" selected>Full sheets, part sheet if under 70% used</option><option value="full">Full sheets needed</option><option value="used">Sheet used (last sheet by length)</option></select></label>
     <label>Nesting effort<select id="effort"><option value="2">Quick</option><option value="5" selected>Normal</option><option value="12">Thorough</option></select></label>
   </div>
   <p class="mut" style="font-size:13px;margin-top:-6px">The gap used is never less than the plate thickness.</p>
@@ -123,8 +123,16 @@ h2{font-size:20px;margin-bottom:10px}
 .q tr.tot td{font-weight:600;border-bottom:0}
 .acts{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}
 .msg{font-size:13px;color:var(--mut);min-height:18px}
+.qsec{padding:20px max(3vw,16px) 10px;border-top:1px solid var(--line)}
+.qsec>h2{font-size:26px}
 .q tr.on td{background:var(--zone)}
 .q .use{min-height:34px;padding:4px 12px;font-size:14px}
+.qh{font-size:16px;margin:18px 0 0}
+.ordbox{display:flex;flex-wrap:wrap;gap:8px 18px;margin:8px 0}
+.ord{display:flex;align-items:center;gap:8px;font-size:14px;min-height:36px}
+.ord input{width:20px;height:20px;min-height:0}
+.q.sum{max-width:420px}
+.q th.num,.parts th.num{text-align:right}
 </style>
 <section class="col res" id="res">
   <div class="price">
@@ -133,18 +141,26 @@ h2{font-size:20px;margin-bottom:10px}
   </div>
   <div class="kv" id="kv"></div>
   <div id="flags"></div>
-  <h2 style="margin-top:6px">Material: full sheets or sheet used</h2>
+  <h2 style="margin-top:6px">Material charging</h2>
   <div class="scroll"><table class="q" id="cmp"></table></div>
   <p class="mut" id="cmpNote" style="font-size:13px;margin:6px 0 16px"></p>
   <h2 style="margin-top:16px">Sheets</h2>
   <i id="sheetProbe" style="display:none;background:var(--sheet)"></i><div class="sheets" id="sheets"><p class="mut">Sheets appear here after nesting.</p></div>
+</section>
+</main>
+<section class="qsec" id="quoteSec">
   <h2>Quote</h2>
+  <h3 class="qh">Sheets for this job</h3>
+  <div class="scroll"><table class="q" id="shT"></table></div>
+  <div id="ordBox" class="ordbox"></div>
+  <h3 class="qh">Parts</h3>
   <div class="scroll"><table class="q stack" id="qT"></table></div>
-  <div id="secBox" hidden><h3 style="font-size:16px;margin:16px 0 0">Secondary processes in this quote</h3><div class="scroll"><table class="q" id="secT"></table></div></div>
+  <div id="secBox" hidden><h3 class="qh">Secondary processes</h3><div class="scroll"><table class="q" id="secT"></table></div></div>
+  <h3 class="qh">Price</h3>
+  <table class="q sum" id="sumT"></table>
   <div class="acts"><button id="dlQuote" disabled>Save quote (HTML, print to PDF)</button><button id="dlCsv" disabled>Save CSV</button><button id="copyQ" disabled>Copy quote text</button></div>
   <div class="msg" id="msg"></div>
 </section>
-</main>
 
 <style>
 .cfg{padding:0 max(3vw,16px) 40px;border-top:1px solid var(--line)}
@@ -170,7 +186,7 @@ h2{font-size:20px;margin-bottom:10px}
   <div class="set" id="rates"></div>
   <p class="mut" style="font-size:13px">Cutting speeds and pierce times below are rough starting values for a 2 kW fibre laser. Correct them against the cut times your Bodor reports on real jobs. Values between listed thicknesses are interpolated.</p>
   <h3 style="font-size:17px;margin:18px 0 4px">Secondary processes</h3>
-  <p class="mut" style="font-size:13px;margin:0">Add these to parts in the parts list. "Per item" is for things counted on each part, such as tapped holes. "Minutes" is charged at the labour rate. "Per m²" charges both faces of the part. Setup is charged once per job when the process is used. Shop time is minutes per item for "per item" processes and minutes per part for the rest; leave it at 0 for outsourced work.</p>
+  <p class="mut" style="font-size:13px;margin:0">Add these to parts in the parts list. "Per item" is for things counted on each part, such as tapped holes. "Minutes" is charged at the labour rate. "Per m²" charges both faces of the part. Setup and delivery trips (at the delivery trip rate above, e.g. 2 trips = to and from the coater) are charged once per job when the process is used. Shop time is minutes per item for "per item" processes and minutes per part for the rest; leave it at 0 for outsourced work.</p>
   <div class="scroll"><table class="pt" id="procT"></table></div>
   <div class="acts" style="margin-top:0"><button id="addProc">Add process</button></div>
   <h3 style="font-size:17px;margin:18px 0 8px">Materials</h3>
@@ -805,23 +821,24 @@ const fmtT = s => { s = Math.round(s); const h = Math.floor(s / 3600), m = Math.
 const COLORS = ['#1240e0','#e8772e','#13a07a','#c2387a','#7a4fd6','#2a9bd1','#b8860b','#d92d20','#4b6b10','#8a5a44'];
 const SHEETS = [{L: 2400, W: 1200}, {L: 3000, W: 1500}];
 
-const DEF_RATES = {laserRate: 180, labourRate: 180, setupHours: 0.5, travelPerPierce: 0.3, sheetHandlingMin: 3, n2PerMin: 0, materialMarkup: 15, margin: 0, minCharge: 0, bendRate: 2.5, offcutAllowance: 20, gst: 10};
-const RATE_LABELS = {laserRate: 'Laser rate $/h', labourRate: 'Labour rate $/h', setupHours: 'Setup per job, hours', travelPerPierce: 'Travel per pierce, s', sheetHandlingMin: 'Load/unload per sheet, min', n2PerMin: 'Nitrogen extra $/min', materialMarkup: 'Material markup %', margin: 'Margin on total %', minCharge: 'Minimum job $', bendRate: 'Press brake $/bend', offcutAllowance: 'Offcut trim allowance mm', gst: 'GST %'};
+const DEF_RATES = {laserRate: 180, labourRate: 110, setupHours: 0.5, travelPerPierce: 4, sheetHandlingMin: 10, n2PerMin: 0, materialMarkup: 30, margin: 5, minCharge: 200, fullSheetPct: 70, smallRunQty: 10, sheetDelivery: 120, tripRate: 110, offcutAllowance: 20, gst: 10};
+const RATE_LABELS = {laserRate: 'Laser rate $/h', labourRate: 'Labour rate $/h', setupHours: 'Setup per job, hours', travelPerPierce: 'Travel per pierce, s', sheetHandlingMin: 'Load/unload per sheet, min', n2PerMin: 'Nitrogen extra $/min', materialMarkup: 'Material markup %', margin: 'Margin on total %', minCharge: 'Minimum job $', fullSheetPct: 'Charge a full sheet once used %', smallRunQty: 'Bounding-box pricing up to (parts)', sheetDelivery: 'Sheet delivery $ per order', tripRate: 'Delivery trip $ (powder, gal)', offcutAllowance: 'Offcut trim allowance mm', gst: 'GST %'};
 
 const PROC_UNITS = {each: 'Per part $', item: 'Per item $ (count on part)', min: 'Minutes (labour rate)', m2: 'Per m² both faces $', kg: 'Per kg $'};
 const DEF_PROCS = [
-  {id: 'deburr', name: 'Deburr / linish', unit: 'min', rate: 0, setup: 0, mins: 0},
-  {id: 'tap', name: 'Tapping', unit: 'item', rate: 1.5, setup: 0, mins: 0.5},
-  {id: 'csk', name: 'Countersink', unit: 'item', rate: 1.0, setup: 0, mins: 0.3},
-  {id: 'weld', name: 'Welding / fabrication', unit: 'min', rate: 0, setup: 0, mins: 0},
-  {id: 'powder', name: 'Powder coat (outsourced)', unit: 'm2', rate: 40, setup: 80, mins: 0},
-  {id: 'galv', name: 'Galvanising (outsourced)', unit: 'kg', rate: 3, setup: 100, mins: 0}
+  {id: 'bend', name: 'Bending (press brake)', unit: 'item', rate: 3, setup: 0, mins: 0.2, trips: 0},
+  {id: 'deburr', name: 'Deburr / linish', unit: 'min', rate: 0, setup: 0, mins: 0, trips: 0},
+  {id: 'tap', name: 'Tapping', unit: 'item', rate: 1.5, setup: 0, mins: 0.5, trips: 0},
+  {id: 'csk', name: 'Countersink', unit: 'item', rate: 1.0, setup: 0, mins: 0.3, trips: 0},
+  {id: 'weld', name: 'Welding / fabrication', unit: 'min', rate: 0, setup: 0, mins: 0, trips: 0},
+  {id: 'powder', name: 'Powder coat (outsourced)', unit: 'm2', rate: 40, setup: 80, mins: 0, trips: 2},
+  {id: 'galv', name: 'Galvanising (outsourced)', unit: 'kg', rate: 3, setup: 100, mins: 0, trips: 2}
 ];
 let PROCS = JSON.parse(JSON.stringify(DEF_PROCS));
 let S = Object.assign({}, DEF_RATES);
 let MATS = JSON.parse(JSON.stringify(C.DEFAULT_MATERIALS));
-try { const s = JSON.parse(localStorage.getItem('cwf-nest-cfg') || 'null'); if (s) { Object.assign(S, s.rates || {}); if (s.mats) MATS = s.mats; if (s.procs) { PROCS = s.procs; PROCS.forEach(d => { if (d.mins == null) { const df = DEF_PROCS.find(q => q.id === d.id); d.mins = df ? df.mins : 0; } if (d.id === 'powder' && d.rate === 35) d.rate = 40; if (d.id === 'galv' && d.rate === 2.5) d.rate = 3; }); } } } catch (e) {}
-const saveCfg = () => { try { localStorage.setItem('cwf-nest-cfg', JSON.stringify({rates: S, mats: MATS, procs: PROCS})); } catch (e) {} };
+try { const s = JSON.parse(localStorage.getItem('cwf-nest-cfg2') || 'null'); if (s) { Object.assign(S, s.rates || {}); if (s.mats) MATS = s.mats; if (s.procs) { PROCS = s.procs; PROCS.forEach(d => { if (d.mins == null) { const df = DEF_PROCS.find(q => q.id === d.id); d.mins = df ? df.mins : 0; } if (d.trips == null) { const df = DEF_PROCS.find(q => q.id === d.id); d.trips = df ? df.trips : 0; } if (d.id === 'powder' && d.rate === 35) d.rate = 40; if (d.id === 'galv' && d.rate === 2.5) d.rate = 3; }); } } } catch (e) {}
+const saveCfg = () => { try { localStorage.setItem('cwf-nest-cfg2', JSON.stringify({rates: S, mats: MATS, procs: PROCS})); } catch (e) {} };
 
 let parts = []; let seq = 0; let last = null;
 
@@ -831,7 +848,7 @@ function addDXF(name, text) {
   try { r = C.partFromDXF(text); } catch (e) { r = {pieces: [], warnings: ['Could not read this file: ' + e.message]}; }
   const nm = C.parseName(name);
   const mat = nm.material || (parts.length ? parts[parts.length - 1].material : 'Mild steel');
-  const p = {key: 'k' + (++seq), name: nm.name, qty: nm.qty || 1, material: mat, thickness: nm.thickness || (parts.length ? parts[parts.length - 1].thickness : 3), bends: 0, rotation: '90', procs: [], pieces: r.pieces, warnings: r.warnings};
+  const p = {key: 'k' + (++seq), name: nm.name, qty: nm.qty || 1, material: mat, thickness: nm.thickness || (parts.length ? parts[parts.length - 1].thickness : 3), rotation: '90', procs: [], pieces: r.pieces, warnings: r.warnings};
   sum(p); parts.push(p);
 }
 function sum(p) {
@@ -848,7 +865,7 @@ function thumb(p, color) {
 }
 function renderParts() {
   const tb = $('partsT').tBodies[0];
-  if (!parts.length) { tb.innerHTML = `<tr><td colspan="8" class="empty">No parts yet. Drop DXF files above.</td></tr>`; return; }
+  if (!parts.length) { tb.innerHTML = `<tr><td colspan="7" class="empty">No parts yet. Drop DXF files above.</td></tr>`; return; }
   tb.innerHTML = parts.map((p, i) => {
     const matOpts = Object.keys(MATS).map(m => `<option${m === p.material ? ' selected' : ''}>${esc(m)}</option>`).join('');
     const rot = [['90','90° steps'],['180','180° only'],['none','None'],['45','45° steps'],['15','15° steps']].map(([v, l]) => `<option value="${v}"${v === p.rotation ? ' selected' : ''}>${l}</option>`).join('');
@@ -863,10 +880,9 @@ function renderParts() {
     <td><input class="qn" data-f="qty" type="number" min="0" step="1" value="${p.qty}" aria-label="Quantity"></td>
     <td><select data-f="material" aria-label="Material">${matOpts}</select></td>
     <td><input class="t" data-f="thickness" type="number" min="0.5" step="0.1" value="${p.thickness}" aria-label="Thickness"></td>
-    <td><input class="b" data-f="bends" type="number" min="0" step="1" value="${p.bends}" aria-label="Bends per part"></td>
     <td><select data-f="rotation" aria-label="Rotation">${rot}</select></td>
     <td><button class="x" data-del="${p.key}" aria-label="Remove part">×</button></td></tr>
-    <tr class="pr" data-k="${p.key}"><td colspan="8"><div class="chips">${chips}${add}</div></td></tr>`;
+    <tr class="pr" data-k="${p.key}"><td colspan="7"><div class="chips">${chips}${add}</div></td></tr>`;
   }).join('');
 }
 $('partsT').addEventListener('change', e => {
@@ -905,30 +921,32 @@ function renderCfg() {
     <div class="row2"><label>Density kg/m³<input data-x="density" type="number" step="any" value="${d.density}"></label><label>Price $/kg<input data-x="pricePerKg" type="number" step="any" value="${d.pricePerKg}"></label></div>
     <table class="mt"><thead><tr><th>Thick mm</th><th>Speed m/min</th><th>Pierce s</th></tr></thead><tbody>${d.table.map((r, i) => `<tr>${r.map((v, j) => `<td><input data-row="${i}" data-col="${j}" type="number" step="any" value="${v}" aria-label="${['Thickness','Speed','Pierce'][j]}"></td>`).join('')}</tr>`).join('')}</tbody></table></div>`).join('');
 }
-$('rates').addEventListener('change', e => { const k = e.target.dataset.r; if (k) { S[k] = +e.target.value || 0; saveCfg(); stale(); } });
+$('rates').addEventListener('change', e => { const k = e.target.dataset.r; if (k) { S[k] = +e.target.value || 0; saveCfg(); reprice(); } });
 $('mats').addEventListener('change', e => {
   const box = e.target.closest('.mat'); if (!box) return; const d = MATS[box.dataset.m];
   if (e.target.dataset.x) d[e.target.dataset.x] = +e.target.value || 0;
   else { d.table[+e.target.dataset.row][+e.target.dataset.col] = +e.target.value || 0; d.table.sort((a, b) => a[0] - b[0]); }
-  saveCfg(); stale();
+  saveCfg(); reprice();
 });
 $('resetCfg').onclick = () => { S = Object.assign({}, DEF_RATES); MATS = JSON.parse(JSON.stringify(C.DEFAULT_MATERIALS)); PROCS = JSON.parse(JSON.stringify(DEF_PROCS)); saveCfg(); renderCfg(); renderProcs(); renderParts(); stale(); $('cfgMsg').textContent = 'Defaults restored.'; };
 ['gap','margin','sheetSel','effort'].forEach(id => $(id).addEventListener('change', stale));
 $('charge').addEventListener('change', reprice);
 function reprice() { if (last) { last = price(last.results); renderResult(); } }
-const MODE_LABEL = {full: 'Full sheets needed', used: 'Sheet used (last sheet by length)'};
+const MODE_LABEL = {auto: 'Full sheets, part sheet if under the full-sheet %', full: 'Full sheets needed', used: 'Sheet used (last sheet by length)'};
+let orderIn = {};
 function renderProcs() {
-  $('procT').innerHTML = `<thead><tr><th>Process</th><th>Charged</th><th>Rate $</th><th>Setup $/job</th><th>Shop time min</th><th></th></tr></thead><tbody>` + PROCS.map((d, i) => `<tr data-i="${i}"><td><input data-k="name" value="${esc(d.name)}" aria-label="Process name"></td>
+  $('procT').innerHTML = `<thead><tr><th>Process</th><th>Charged</th><th>Rate $</th><th>Setup $/job</th><th>Delivery trips/job</th><th>Shop time min</th><th></th></tr></thead><tbody>` + PROCS.map((d, i) => `<tr data-i="${i}"><td><input data-k="name" value="${esc(d.name)}" aria-label="Process name"></td>
     <td><select data-k="unit" aria-label="Charged by">${Object.entries(PROC_UNITS).map(([u, l]) => `<option value="${u}"${u === d.unit ? ' selected' : ''}>${l}</option>`).join('')}</select></td>
     <td>${d.unit === 'min' ? '<span class="mut">labour rate</span>' : `<input data-k="rate" type="number" step="any" value="${d.rate}" aria-label="Rate">`}</td>
     <td><input data-k="setup" type="number" step="any" value="${d.setup}" aria-label="Setup per job"></td>
+    <td><input data-k="trips" type="number" step="1" min="0" value="${d.trips || 0}" aria-label="Delivery trips per job"></td>
     <td>${d.unit === 'min' ? '<span class="mut">as entered</span>' : `<input data-k="mins" type="number" step="any" value="${d.mins || 0}" aria-label="${d.unit === 'item' ? 'Minutes per item' : 'Minutes per part'}">`}</td>
     <td><button class="x" data-pi="${i}" aria-label="Delete process">×</button></td></tr>`).join('') + '</tbody>';
 }
 $('procT').addEventListener('change', e => { const tr = e.target.closest('tr'); if (!tr || tr.dataset.i == null) return; const d = PROCS[+tr.dataset.i], k = e.target.dataset.k;
   d[k] = (k === 'name' || k === 'unit') ? e.target.value : (+e.target.value || 0); saveCfg(); if (k === 'unit') renderProcs(); renderParts(); reprice(); });
 $('procT').addEventListener('click', e => { const i = e.target.dataset.pi; if (i == null) return; const id = PROCS[+i].id; PROCS.splice(+i, 1); parts.forEach(p => p.procs = (p.procs || []).filter(x => x.id !== id)); saveCfg(); renderProcs(); renderParts(); reprice(); });
-$('addProc').onclick = () => { PROCS.push({id: 'p' + Date.now().toString(36), name: 'New process', unit: 'each', rate: 0, setup: 0, mins: 0}); saveCfg(); renderProcs(); renderParts(); };
+$('addProc').onclick = () => { PROCS.push({id: 'p' + Date.now().toString(36), name: 'New process', unit: 'each', rate: 0, setup: 0, mins: 0, trips: 0}); saveCfg(); renderProcs(); renderParts(); };
 function procCost(p, g) {
   let each = 0; const used = [], det = [];
   for (const x of (p.procs || [])) {
@@ -992,47 +1010,83 @@ async function run() {
   last = price(results); renderResult();
 }
 $('run').onclick = run;
+$('ordBox').addEventListener('change', e => { const m = e.target.dataset.ord; if (m != null) { orderIn[m] = e.target.checked; reprice(); } });
 $('cmp').addEventListener('click', e => { const m = e.target.dataset.mode; if (m) { $('charge').value = m; reprice(); } });
 
 // ---------- pricing ----------
+function sheetCharge(r, c, mode) {
+  const n = r.nest.sheets.length, L = r.g.sheet.L;
+  const fr = r.nest.sheets.map(sh => Math.min(1, (sh.usedLength + S.offcutAllowance) / L));
+  let charged = 0;
+  fr.forEach((f, i) => { charged += mode === 'full' ? 1 : (i < n - 1 ? 1 : (mode === 'auto' && f >= S.fullSheetPct / 100 ? 1 : f)); });
+  const last = fr.length ? fr[fr.length - 1] : 0;
+  let how = mode === 'full' ? `${n} full sheet${n === 1 ? '' : 's'}` : `${charged.toFixed(2)} sheets`;
+  if (mode !== 'full' && n) how += charged < n ? ` (last sheet ${Math.round(last * 100)}% used, charged by length)` : ' (all full)';
+  return {charged, cost: charged * c.sheetCost * (1 + S.materialMarkup / 100), how};
+}
 function price(results, mode) {
   mode = mode || $('charge').value;
   const all = results.flatMap(r => r.g.parts);
   const totalQty = all.reduce((s, p) => s + p.qty, 0);
   const setup = S.setupHours * S.labourRate;
-  const lines = [];
-  let mat = 0, laser = 0, bend = 0, secs = 0, sheets = 0, kg = 0, cutM = 0, pierces = 0, proc = 0;
+  const lines = [], sheetRows = [];
+  let mat = 0, laser = 0, secs = 0, sheets = 0, kg = 0, cutM = 0, pierces = 0, proc = 0, deliv = 0;
   const useQty = {}, procs = {}; let procMins = 0;
   for (const r of results) for (const p of r.g.parts) for (const x of (p.procs || [])) useQty[x.id] = (useQty[x.id] || 0) + p.qty;
-  for (const r of results) {
-    const c = Object.assign({}, r.cost, {materialCost: r.cost.materialByMode[mode]}), g = r.g;
+  // material per group
+  const gm = results.map(r => {
+    const c = C.costGroup(r.g, r.nest, Object.assign({}, S, {materialCharge: 'used'}), MATS);
+    const g = r.g, m = MATS[g.material], qty = g.parts.reduce((a, p) => a + p.qty, 0);
+    let matCost, how, bbox = false;
+    if (qty <= S.smallRunQty) {
+      const area = g.parts.reduce((a, p) => a + p.pieces.reduce((b, pc) => b + (pc.w + r.gap) * (pc.h + r.gap), 0) * p.qty, 0);
+      const bkg = area * g.thickness * 1e-9 * m.density;
+      matCost = bkg * m.pricePerKg * (1 + S.materialMarkup / 100); bbox = true;
+      how = `Bounding box of each part (${qty} part${qty === 1 ? '' : 's'}), ${bkg.toFixed(1)} kg`;
+    } else { const sc = sheetCharge(r, c, mode); matCost = sc.cost; how = sc.how; }
+    return {r, c, matCost, how, bbox, qty};
+  });
+  // sheet delivery: one order per material type when ticked
+  const delByMat = {};
+  for (const x of gm) if (orderIn[x.r.g.material] !== false) delByMat[x.r.g.material] = S.sheetDelivery;
+  const matArea = {};
+  for (const x of gm) matArea[x.r.g.material] = (matArea[x.r.g.material] || 0) + x.r.g.parts.reduce((a, p) => a + p.area * p.qty, 0);
+  for (const x of gm) {
+    const {r, c, matCost} = x, g = r.g;
+    sheetRows.push({g, n: c.nSheets, buy: c.sheetCost, sheetKg: c.sheetKg, how: x.how, cost: matCost, bbox: x.bbox});
     const tSum = g.parts.reduce((s, p) => s + c.per[p.key].time * p.qty, 0) || 1;
     const aSum = g.parts.reduce((s, p) => s + p.area * p.qty, 0) || 1;
     for (const p of g.parts) {
       const unplaced = p.pieces.reduce((s, _, i) => s + (r.nest.unplaced[p.key + '#' + i] || 0), 0);
       const lm = (c.machineCost + c.gasCost) * c.per[p.key].time * p.qty / tSum;
-      const lmat = c.materialCost * p.area * p.qty / aSum;
-      const lb = p.bends * p.qty * S.bendRate;
+      const lmat = matCost * p.area * p.qty / aSum;
+      const ldel = (delByMat[g.material] || 0) * p.area * p.qty / (matArea[g.material] || 1);
       const ls = setup * p.qty / (totalQty || 1);
       const pc = procCost(p, g);
       let lp = pc.each * p.qty;
-      for (const id of pc.used) { const d = PROCS.find(q => q.id === id); if (d && d.setup) lp += d.setup * p.qty / useQty[id]; }
-      for (const dd of pc.det) { const P = procs[dd.id] = procs[dd.id] || {name: dd.name, setup: (PROCS.find(q => q.id === dd.id) || {}).setup || 0, rows: [], total: 0}; P.rows.push({part: p.name, basis: dd.basis, each: dd.each, qty: p.qty, total: dd.each * p.qty, mins: dd.mins * p.qty}); P.total += dd.each * p.qty; P.mins = (P.mins || 0) + dd.mins * p.qty; procMins += dd.mins * p.qty; }
+      for (const id of pc.used) { const d = PROCS.find(q => q.id === id); if (d) lp += ((d.setup || 0) + (d.trips || 0) * S.tripRate) * p.qty / useQty[id]; }
+      for (const dd of pc.det) {
+        const d0 = PROCS.find(q => q.id === dd.id) || {};
+        const P = procs[dd.id] = procs[dd.id] || {name: dd.name, setup: d0.setup || 0, trips: d0.trips || 0, rows: [], total: 0, mins: 0};
+        P.rows.push({part: p.name, basis: dd.basis, each: dd.each, qty: p.qty, total: dd.each * p.qty, mins: dd.mins * p.qty});
+        P.total += dd.each * p.qty; P.mins += dd.mins * p.qty; procMins += dd.mins * p.qty;
+      }
       proc += lp;
       const names = (p.procs || []).map(x => { const d = PROCS.find(q => q.id === x.id); if (!d) return ''; return d.unit === 'item' ? `${d.name} ×${x.n}` : d.unit === 'min' ? `${d.name} ${x.n} min` : d.name; }).filter(Boolean);
       const procEach = pc.det.map(d => ({name: d.name, each: d.each}));
-      lines.push({p, g, procEach, procEachTotal: pc.each, laser: lm, mat: lmat, bend: lb, setup: ls, proc: lp, procNames: names, base: lm + lmat + lb + ls + lp, unplaced, timeEach: c.per[p.key].time});
+      lines.push({p, g, procEach, procEachTotal: pc.each, laser: lm, mat: lmat, deliv: ldel, setup: ls, proc: lp, procNames: names, base: lm + lmat + ldel + ls + lp, unplaced, timeEach: c.per[p.key].time});
     }
-    mat += c.materialCost; laser += c.machineCost + c.gasCost; secs += c.totalS; sheets += c.nSheets; kg += c.kg; cutM += c.cutM; pierces += c.pierces;
-    bend += g.parts.reduce((s, p) => s + p.bends * p.qty * S.bendRate, 0);
+    mat += matCost; laser += c.machineCost + c.gasCost; secs += c.totalS; sheets += c.nSheets; kg += c.kg; cutM += c.cutM; pierces += c.pierces;
   }
-  Object.values(procs).forEach(P => P.total += P.setup);
-  const sub = mat + laser + bend + setup + proc;
-  let total = sub * (1 + S.margin / 100);
-  const minUp = total < S.minCharge ? S.minCharge / total : 1; total *= minUp;
+  deliv = Object.values(delByMat).reduce((a, b) => a + b, 0);
+  Object.values(procs).forEach(P => { P.tripCost = P.trips * S.tripRate; P.total += P.setup + P.tripCost; });
+  const sub = mat + laser + setup + proc + deliv;
+  const marginAmt = sub * S.margin / 100;
+  let total = sub + marginAmt;
+  const minTop = total < S.minCharge ? S.minCharge - total : 0; total += minTop;
   const k = total / (sub || 1);
   lines.forEach(l => { l.total = l.base * k; l.each = l.p.qty ? l.total / l.p.qty : 0; });
-  return {mode, procs, procMins, results, lines, mat, laser, bend, setup, proc, sub, total, gst: total * S.gst / 100, secs, sheets, kg, cutM, pierces, minApplied: minUp > 1, when: new Date()};
+  return {mode, procs, procMins, results, lines, sheetRows, delByMat, mat, laser, setup, proc, deliv, sub, marginAmt, minTop, total, gst: total * S.gst / 100, secs, sheets, kg, cutM, pierces, minApplied: minTop > 0, when: new Date()};
 }
 
 function drawSheet(cv, r, sh) {
@@ -1060,28 +1114,43 @@ function drawSheet(cv, r, sh) {
   }
 }
 
+function summaryRows(R) {
+  const rows = [['Material', R.mat], ['Sheet delivery', R.deliv], ['Laser cutting', R.laser], ['Setup', R.setup], ['Secondary processes', R.proc], [`Margin ${S.margin}%`, R.marginAmt]];
+  if (R.minTop) rows.push(['Minimum job charge top-up', R.minTop]);
+  return rows.filter(r => r[1] || r[0] === 'Material');
+}
 function renderResult() {
   const R = last;
   $('pTotal').textContent = money(R.total);
   $('pSub').innerHTML = `${money(R.total + R.gst)} inc GST · ${R.sheets} sheet${R.sheets === 1 ? '' : 's'} · ${fmtT(R.secs)} on the laser`;
-  $('kv').innerHTML = [['Material', money(R.mat)], ['Laser time', money(R.laser)], ['Setup', money(R.setup)], ['Bending', money(R.bend)], ['Secondary', money(R.proc)], ['Secondary time', fmtT(R.procMins * 60)], ['Cut length', R.cutM.toFixed(1) + ' m'], ['Pierces', R.pierces.toLocaleString('en-AU')], ['Part weight', R.kg.toFixed(1) + ' kg']]
+  $('kv').innerHTML = [['Material', money(R.mat)], ['Laser time', money(R.laser)], ['Setup', money(R.setup)], ['Secondary', money(R.proc)], ['Sheet delivery', money(R.deliv)], ['Secondary time', fmtT(R.procMins * 60)], ['Cut length', R.cutM.toFixed(1) + ' m'], ['Pierces', R.pierces.toLocaleString('en-AU')], ['Part weight', R.kg.toFixed(1) + ' kg']]
     .map(([a, b]) => `<div><span>${a}</span><b>${b}</b></div>`).join('');
   const flags = [];
   R.lines.filter(l => l.unplaced).forEach(l => flags.push(`<b>${esc(l.p.name)}</b>: ${l.unplaced} off do not fit on ${l.g.sheet.L}×${l.g.sheet.W} and are not priced for material. Add a bigger sheet size or check the part.`));
   R.results.forEach(r => { if (r.cost.lookup.beyond) flags.push(`${r.g.thickness} mm ${esc(r.g.material)} is thicker than the cutting table: speed taken from the thickest row.`); });
-  if (R.minApplied) flags.push('Minimum job charge applied.');
+  if (R.minApplied) flags.push(`Minimum job charge of ${money(S.minCharge)} applied.`);
   $('flags').innerHTML = flags.map(f => `<p class="bad" style="font-size:14px;margin:4px 0">${f}</p>`).join('');
-  const cmp = ['full', 'used'].map(m => { const q = m === R.mode ? R : price(R.results, m); return {m, mat: q.mat, total: q.total}; });
-  $('cmp').innerHTML = `<thead><tr><th>Material charged as</th><th class="num">Material</th><th class="num">Job ex GST</th><th></th></tr></thead><tbody>` + cmp.map(c => `<tr${c.m === R.mode ? ' class="on"' : ''}><td>${MODE_LABEL[c.m]}</td><td class="num">${money(c.mat)}</td><td class="num">${money(c.total)}</td><td>${c.m === R.mode ? '<b>In quote</b>' : `<button class="use" data-mode="${c.m}">Use</button>`}</td></tr>`).join('') + '</tbody>';
+  const cmp = ['auto', 'full', 'used'].map(m => { const q = m === R.mode ? R : price(R.results, m); return {m, mat: q.mat, total: q.total}; });
+  const lab = m => m === 'auto' ? `Full sheets, part sheet if under ${S.fullSheetPct}% used` : MODE_LABEL[m];
+  $('cmp').innerHTML = `<thead><tr><th>Material charged as</th><th class="num">Material</th><th class="num">Job ex GST</th><th></th></tr></thead><tbody>` + cmp.map(c => `<tr${c.m === R.mode ? ' class="on"' : ''}><td>${lab(c.m)}</td><td class="num">${money(c.mat)}</td><td class="num">${money(c.total)}</td><td>${c.m === R.mode ? '<b>In quote</b>' : `<button class="use" data-mode="${c.m}">Use</button>`}</td></tr>`).join('') + '</tbody>';
   const sheetsKg = R.results.reduce((a, r) => a + r.cost.nSheets * r.cost.sheetKg, 0);
-  $('cmpNote').textContent = `Sheets needed weigh ${sheetsKg.toFixed(1)} kg; the parts weigh ${R.kg.toFixed(1)} kg, so ${(sheetsKg - R.kg).toFixed(1)} kg is offcut and skeleton.`;
+  const bb = R.sheetRows.filter(x => x.bbox).length;
+  $('cmpNote').textContent = `Sheets needed weigh ${sheetsKg.toFixed(1)} kg; the parts weigh ${R.kg.toFixed(1)} kg, so ${(sheetsKg - R.kg).toFixed(1)} kg is offcut and skeleton.` + (bb ? ` Materials with ${S.smallRunQty} parts or fewer are priced by each part's bounding box instead.` : '');
+  // sheets for the job
+  const mats = [...new Set(R.sheetRows.map(x => x.g.material))];
+  $('shT').innerHTML = `<thead><tr><th>Material</th><th>Sheet</th><th class="num">Sheets needed</th><th class="num">Buy price per sheet</th><th>Charged as</th><th class="num">Material charged</th></tr></thead><tbody>` +
+    R.sheetRows.map(x => `<tr><td>${x.g.thickness} mm ${esc(x.g.material)}</td><td>${x.g.sheet.L} × ${x.g.sheet.W}</td><td class="num">${x.n}</td><td class="num">${money(x.buy)}</td><td>${esc(x.how)}</td><td class="num">${money(x.cost)}</td></tr>`).join('') +
+    `<tr class="tot"><td colspan="5">Material total (includes ${S.materialMarkup}% markup)</td><td class="num">${money(R.mat)}</td></tr></tbody>`;
+  $('ordBox').innerHTML = mats.map(m => `<label class="ord"><input type="checkbox" data-ord="${esc(m)}"${orderIn[m] !== false ? ' checked' : ''}> Order ${esc(m.toLowerCase())} sheets in (+${money(S.sheetDelivery)} delivery)</label>`).join('');
+  // secondary
   const PL = Object.values(R.procs);
   $('secBox').hidden = !PL.length;
   $('secT').innerHTML = `<thead><tr><th>Process</th><th>Part</th><th>Worked out as</th><th class="num">Each</th><th class="num">Qty</th><th class="num">Time</th><th class="num">Total</th></tr></thead><tbody>` +
     PL.map(P => P.rows.map(r => `<tr><td>${esc(P.name)}</td><td>${esc(r.part)}</td><td>${esc(r.basis)}</td><td class="num">${money(r.each)}</td><td class="num">${r.qty}</td><td class="num">${r.mins ? fmtT(r.mins * 60) : '–'}</td><td class="num">${money(r.total)}</td></tr>`).join('') +
-      (P.setup ? `<tr><td>${esc(P.name)}</td><td colspan="5">Setup, once per job</td><td class="num">${money(P.setup)}</td></tr>` : '')).join('') +
+      (P.setup ? `<tr><td>${esc(P.name)}</td><td colspan="5">Setup, once per job</td><td class="num">${money(P.setup)}</td></tr>` : '') +
+      (P.trips ? `<tr><td>${esc(P.name)}</td><td colspan="5">Delivery, ${P.trips} trip${P.trips === 1 ? '' : 's'} × ${money(S.tripRate)}</td><td class="num">${money(P.tripCost)}</td></tr>` : '')).join('') +
     `<tr class="tot"><td colspan="5">Secondary processes total</td><td class="num">${fmtT(R.procMins * 60)}</td><td class="num">${money(R.proc)}</td></tr></tbody>`;
-  // sheets
+  // sheets drawing
   const box = $('sheets'); box.innerHTML = '';
   R.results.forEach(r => r.nest.sheets.forEach((sh, i) => {
     const d = document.createElement('div'); d.className = 'sh';
@@ -1090,9 +1159,11 @@ function renderResult() {
     box.appendChild(d); drawSheet(d.querySelector('canvas'), r, sh);
   }));
   // quote table
-  $('qT').innerHTML = `<thead><tr><th>Part</th><th>Material</th><th class="num">Qty</th><th class="num">Laser each</th><th class="num">Secondary each</th><th class="num">Price each</th><th class="num">Line total</th></tr></thead><tbody>` +
-    R.lines.map(l => `<tr><td>${esc(l.p.name)}${l.procEach.length ? `<div class="mut" style="font-size:13px">${l.procEach.map(d => esc(d.name) + ' ' + money(d.each)).join(', ')}</div>` : ''}</td><td>${l.g.thickness} mm ${esc(l.g.material)}</td><td class="num">${l.p.qty}</td><td class="num">${Math.round(l.timeEach)} s</td><td class="num">${l.procEach.length ? money(l.procEachTotal) : '–'}</td><td class="num">${money(l.each)}</td><td class="num">${money(l.total)}</td></tr>`).join('') +
-    `<tr class="tot"><td colspan="6">Total ex GST</td><td class="num">${money(R.total)}</td></tr><tr class="tot"><td colspan="6">GST</td><td class="num">${money(R.gst)}</td></tr><tr class="tot"><td colspan="6">Total inc GST</td><td class="num">${money(R.total + R.gst)}</td></tr></tbody>`;
+  $('qT').innerHTML = `<thead><tr><th>Part</th><th>Material</th><th class="num">Qty</th><th class="num">Pierces each</th><th class="num">Laser each</th><th class="num">Secondary each</th><th class="num">Price each</th><th class="num">Line total</th></tr></thead><tbody>` +
+    R.lines.map(l => `<tr><td>${esc(l.p.name)}${l.procEach.length ? `<div class="mut" style="font-size:13px">${l.procEach.map(d => esc(d.name) + ' ' + money(d.each)).join(', ')}</div>` : ''}</td><td>${l.g.thickness} mm ${esc(l.g.material)}</td><td class="num">${l.p.qty}</td><td class="num">${l.p.pierces}</td><td class="num">${Math.round(l.timeEach)} s</td><td class="num">${l.procEach.length ? money(l.procEachTotal) : '–'}</td><td class="num">${money(l.each)}</td><td class="num">${money(l.total)}</td></tr>`).join('') +
+    `<tr class="tot"><td colspan="3">Total pierces</td><td class="num">${R.pierces.toLocaleString('en-AU')}</td><td colspan="4"></td></tr></tbody>`;
+  $('sumT').innerHTML = '<tbody>' + summaryRows(R).map(([a, v]) => `<tr><td>${a}</td><td class="num">${money(v)}</td></tr>`).join('') +
+    `<tr class="tot"><td>Total ex GST</td><td class="num">${money(R.total)}</td></tr><tr><td>GST</td><td class="num">${money(R.gst)}</td></tr><tr class="tot"><td>Total inc GST</td><td class="num">${money(R.total + R.gst)}</td></tr></tbody>`;
   ['dlQuote', 'dlCsv', 'copyQ'].forEach(id => $(id).disabled = false);
 }
 let rsz; new ResizeObserver(() => { clearTimeout(rsz); rsz = setTimeout(() => { if (last) { const cvs = document.querySelectorAll('#sheets canvas'); let n = 0; last.results.forEach(r => r.nest.sheets.forEach(sh => { if (cvs[n]) drawSheet(cvs[n], r, sh); n++; })); } }, 150); }).observe($('sheets'));
@@ -1113,39 +1184,49 @@ async function saveFile(filename, data) {
 const fname = ext => ($('jobName').value.trim() || 'Job').replace(/[^\w .-]+/g, '') + ext;
 function quoteText() {
   const R = last, j = $('jobName').value;
-  return [`Quote: ${j}`, `Date: ${R.when.toLocaleDateString('en-AU')}`, '', ...R.lines.map(l => `${l.p.name} | ${l.g.thickness}mm ${l.g.material} | ${l.p.qty} off | ${money(l.each)} each | ${money(l.total)}`), '', `Total ex GST: ${money(R.total)}`, `GST: ${money(R.gst)}`, `Total inc GST: ${money(R.total + R.gst)}`].join('\n');
+  return [`Quote: ${j}`, `Date: ${R.when.toLocaleDateString('en-AU')}`, '',
+    ...R.sheetRows.map(x => `${x.g.thickness}mm ${x.g.material}: ${x.n} × ${x.g.sheet.L}x${x.g.sheet.W} sheet(s), material ${money(x.cost)}`), '',
+    ...R.lines.map(l => `${l.p.name} | ${l.g.thickness}mm ${l.g.material} | ${l.p.qty} off | ${l.p.pierces} pierces each${l.procEach.length ? ' | ' + l.procEach.map(d => d.name + ' ' + money(d.each)).join(', ') : ''} | ${money(l.each)} each | ${money(l.total)}`), '',
+    ...summaryRows(R).map(([a, v]) => `${a}: ${money(v)}`),
+    `Total ex GST: ${money(R.total)}`, `GST: ${money(R.gst)}`, `Total inc GST: ${money(R.total + R.gst)}`].join('\n');
 }
 $('copyQ').onclick = () => { navigator.clipboard.writeText(quoteText()).then(() => $('msg').textContent = 'Quote copied.', () => $('msg').textContent = 'Copy was blocked by the browser.'); };
 $('dlCsv').onclick = () => {
   const R = last, q = v => '"' + String(v).replace(/"/g, '""') + '"';
-  const rows = [['Part', 'Material', 'Thickness mm', 'Qty', 'Cut length m each', 'Pierces each', 'Laser s each', 'Bends each', 'Material $', 'Laser $', 'Bending $', 'Setup $', 'Secondary processes', 'Secondary each $', 'Secondary $', 'Price each $', 'Line total $']]
-    .concat(R.lines.map(l => [l.p.name, l.g.material, l.g.thickness, l.p.qty, (l.p.cutLen / 1000).toFixed(3), l.p.pierces, l.timeEach.toFixed(1), l.p.bends, l.mat.toFixed(2), l.laser.toFixed(2), l.bend.toFixed(2), l.setup.toFixed(2), l.procNames.join('; '), l.procEachTotal.toFixed(2), l.proc.toFixed(2), l.each.toFixed(2), l.total.toFixed(2)]));
-  rows.push([], ['Total ex GST', '', '', '', '', '', '', '', R.mat.toFixed(2), R.laser.toFixed(2), R.bend.toFixed(2), R.setup.toFixed(2), 'Secondary time ' + fmtT(R.procMins * 60), '', R.proc.toFixed(2), '', R.total.toFixed(2)]);
+  const rows = [['Part', 'Material', 'Thickness mm', 'Qty', 'Cut length m each', 'Pierces each', 'Laser s each', 'Material $', 'Sheet delivery $', 'Laser $', 'Setup $', 'Secondary processes', 'Secondary each $', 'Secondary $', 'Price each $', 'Line total $']]
+    .concat(R.lines.map(l => [l.p.name, l.g.material, l.g.thickness, l.p.qty, (l.p.cutLen / 1000).toFixed(3), l.p.pierces, l.timeEach.toFixed(1), l.mat.toFixed(2), l.deliv.toFixed(2), l.laser.toFixed(2), l.setup.toFixed(2), l.procNames.join('; '), l.procEachTotal.toFixed(2), l.proc.toFixed(2), l.each.toFixed(2), l.total.toFixed(2)]));
+  rows.push([], ['Sheets'], ['Material', 'Sheet', 'Sheets needed', 'Buy price per sheet $', 'Charged as', 'Material charged $']);
+  R.sheetRows.forEach(x => rows.push([x.g.thickness + ' mm ' + x.g.material, x.g.sheet.L + 'x' + x.g.sheet.W, x.n, x.buy.toFixed(2), x.how, x.cost.toFixed(2)]));
+  rows.push([], ['Summary']);
+  summaryRows(R).forEach(([a, v]) => rows.push([a, v.toFixed(2)]));
+  rows.push(['Total ex GST', R.total.toFixed(2)], ['GST', R.gst.toFixed(2)], ['Total inc GST', (R.total + R.gst).toFixed(2)], ['Total pierces', R.pierces], ['Laser time', fmtT(R.secs)], ['Secondary time', fmtT(R.procMins * 60)]);
   saveFile(fname(' quote.csv'), rows.map(r => r.map(q).join(',')).join('\r\n'));
 };
 $('dlQuote').onclick = () => {
   const R = last, j = esc($('jobName').value);
   const imgs = [...document.querySelectorAll('#sheets .sh')].map(d => `<figure><figcaption>${d.querySelector('h3').innerHTML}</figcaption><img src="${d.querySelector('canvas').toDataURL('image/png')}"></figure>`).join('');
-  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Quote ${j}</title><style>body{font:14px/1.5 Arial,sans-serif;color:#111;max-width:900px;margin:30px auto;padding:0 20px}h1{color:#1240e0;margin:0}table{width:100%;border-collapse:collapse;margin:16px 0}th,td{border-bottom:1px solid #ccc;padding:6px;text-align:left}td.n,th.n{text-align:right}tr.t td{font-weight:bold;border:0}img{width:100%;border:1px solid #ccc}figure{margin:16px 0;break-inside:avoid}figcaption{font-size:12px;color:#555}</style></head><body>
+  const PL = Object.values(R.procs);
+  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Quote ${j}</title><style>body{font:14px/1.5 Arial,sans-serif;color:#111;max-width:900px;margin:30px auto;padding:0 20px}h1{color:#1240e0;margin:0}h2{font-size:17px;margin:22px 0 4px}table{width:100%;border-collapse:collapse;margin:8px 0}th,td{border-bottom:1px solid #ccc;padding:6px;text-align:left}td.n,th.n{text-align:right}tr.t td{font-weight:bold;border:0}img{width:100%;border:1px solid #ccc}figure{margin:16px 0;break-inside:avoid}figcaption{font-size:12px;color:#555}small{color:#555}table.s{max-width:420px}</style></head><body>
 <h1>Quote: ${j}</h1><p>Coded Welding and Fabrication · ${R.when.toLocaleDateString('en-AU')}</p>
-<table><tr><th>Part</th><th>Material</th><th class="n">Qty</th><th class="n">Secondary each</th><th class="n">Each</th><th class="n">Total</th></tr>${R.lines.map(l => `<tr><td>${esc(l.p.name)}${l.procEach.length ? `<br><small>${l.procEach.map(d => esc(d.name) + ' ' + money(d.each)).join(', ')}</small>` : ''}</td><td>${l.g.thickness} mm ${esc(l.g.material)}</td><td class="n">${l.p.qty}</td><td class="n">${l.procEach.length ? money(l.procEachTotal) : '–'}</td><td class="n">${money(l.each)}</td><td class="n">${money(l.total)}</td></tr>`).join('')}
-<tr class="t"><td colspan="5">Total ex GST</td><td class="n">${money(R.total)}</td></tr><tr class="t"><td colspan="5">GST</td><td class="n">${money(R.gst)}</td></tr><tr class="t"><td colspan="5">Total inc GST</td><td class="n">${money(R.total + R.gst)}</td></tr></table>
-${Object.values(R.procs).length ? `<h2>Secondary processes</h2><table><tr><th>Process</th><th>Part</th><th>Worked out as</th><th class="n">Each</th><th class="n">Qty</th><th class="n">Time</th><th class="n">Total</th></tr>${Object.values(R.procs).map(P => P.rows.map(r => `<tr><td>${esc(P.name)}</td><td>${esc(r.part)}</td><td>${esc(r.basis)}</td><td class="n">${money(r.each)}</td><td class="n">${r.qty}</td><td class="n">${r.mins ? fmtT(r.mins * 60) : '–'}</td><td class="n">${money(r.total)}</td></tr>`).join('') + (P.setup ? `<tr><td>${esc(P.name)}</td><td colspan="5">Setup, once per job</td><td class="n">${money(P.setup)}</td></tr>` : '')).join('')}<tr class="t"><td colspan="5">Secondary processes total</td><td class="n">${fmtT(R.procMins * 60)}</td><td class="n">${money(R.proc)}</td></tr></table><p>Secondary processes are included in the part prices above.</p>` : ''}
-<p>Material charged as: ${MODE_LABEL[R.mode].toLowerCase()}.</p>
+<h2>Parts</h2><table><tr><th>Part</th><th>Material</th><th class="n">Qty</th><th class="n">Pierces each</th><th class="n">Secondary each</th><th class="n">Each</th><th class="n">Total</th></tr>${R.lines.map(l => `<tr><td>${esc(l.p.name)}${l.procEach.length ? `<br><small>${l.procEach.map(d => esc(d.name) + ' ' + money(d.each)).join(', ')}</small>` : ''}</td><td>${l.g.thickness} mm ${esc(l.g.material)}</td><td class="n">${l.p.qty}</td><td class="n">${l.p.pierces}</td><td class="n">${l.procEach.length ? money(l.procEachTotal) : '–'}</td><td class="n">${money(l.each)}</td><td class="n">${money(l.total)}</td></tr>`).join('')}<tr class="t"><td colspan="3">Total pierces</td><td class="n">${R.pierces}</td><td colspan="3"></td></tr></table>
+<h2>Sheets</h2><table><tr><th>Material</th><th>Sheet</th><th class="n">Sheets needed</th><th class="n">Price per sheet</th><th>Charged as</th><th class="n">Material</th></tr>${R.sheetRows.map(x => `<tr><td>${x.g.thickness} mm ${esc(x.g.material)}</td><td>${x.g.sheet.L} × ${x.g.sheet.W}</td><td class="n">${x.n}</td><td class="n">${money(x.buy)}</td><td>${esc(x.how)}</td><td class="n">${money(x.cost)}</td></tr>`).join('')}</table>
+${PL.length ? `<h2>Secondary processes</h2><table><tr><th>Process</th><th>Part</th><th>Worked out as</th><th class="n">Each</th><th class="n">Qty</th><th class="n">Time</th><th class="n">Total</th></tr>${PL.map(P => P.rows.map(r => `<tr><td>${esc(P.name)}</td><td>${esc(r.part)}</td><td>${esc(r.basis)}</td><td class="n">${money(r.each)}</td><td class="n">${r.qty}</td><td class="n">${r.mins ? fmtT(r.mins * 60) : '–'}</td><td class="n">${money(r.total)}</td></tr>`).join('') + (P.setup ? `<tr><td>${esc(P.name)}</td><td colspan="5">Setup, once per job</td><td class="n">${money(P.setup)}</td></tr>` : '') + (P.trips ? `<tr><td>${esc(P.name)}</td><td colspan="5">Delivery, ${P.trips} trip(s) × ${money(S.tripRate)}</td><td class="n">${money(P.tripCost)}</td></tr>` : '')).join('')}<tr class="t"><td colspan="5">Secondary processes total</td><td class="n">${fmtT(R.procMins * 60)}</td><td class="n">${money(R.proc)}</td></tr></table>` : ''}
+<h2>Price</h2><table class="s">${summaryRows(R).map(([a, v]) => `<tr><td>${a}</td><td class="n">${money(v)}</td></tr>`).join('')}<tr class="t"><td>Total ex GST</td><td class="n">${money(R.total)}</td></tr><tr><td>GST</td><td class="n">${money(R.gst)}</td></tr><tr class="t"><td>Total inc GST</td><td class="n">${money(R.total + R.gst)}</td></tr></table>
 <h2>Nesting</h2><p>${R.sheets} sheet(s), ${fmtT(R.secs)} laser time, ${R.cutM.toFixed(1)} m cut, ${R.pierces} pierces.</p>${imgs}</body></html>`;
   saveFile(fname(' quote.html'), html);
 };
 
 // ---------- save / open job ----------
-$('saveJob').onclick = () => saveFile(fname('.json'), JSON.stringify({v: 1, name: $('jobName').value, parts: parts.map(p => ({name: p.name, qty: p.qty, material: p.material, thickness: p.thickness, bends: p.bends, rotation: p.rotation, procs: p.procs, pieces: p.pieces, warnings: p.warnings})), job: {gap: $('gap').value, margin: $('margin').value, charge: $('charge').value, sheet: $('sheetSel').value}}));
+$('saveJob').onclick = () => saveFile(fname('.json'), JSON.stringify({v: 1, name: $('jobName').value, parts: parts.map(p => ({name: p.name, qty: p.qty, material: p.material, thickness: p.thickness, rotation: p.rotation, procs: p.procs, pieces: p.pieces, warnings: p.warnings})), job: {gap: $('gap').value, margin: $('margin').value, charge: $('charge').value, sheet: $('sheetSel').value, orderIn}}));
 $('openJob').onclick = () => $('openFile').click();
 $('openFile').onchange = e => {
   const f = e.target.files[0]; if (!f) return;
   f.text().then(t => {
     try {
       const d = JSON.parse(t); $('jobName').value = d.name || 'Job';
-      parts = (d.parts || []).map(p => { const q = Object.assign({key: 'k' + (++seq), warnings: [], procs: []}, p); sum(q); return q; });
-      if (d.job) { $('gap').value = d.job.gap; $('margin').value = d.job.margin; $('charge').value = d.job.charge; $('sheetSel').value = d.job.sheet; }
+      parts = (d.parts || []).map(p => { const q = Object.assign({key: 'k' + (++seq), warnings: [], procs: []}, p);
+      if (q.bends > 0 && !q.procs.some(x => x.id === 'bend')) q.procs.unshift({id: 'bend', n: q.bends}); delete q.bends; sum(q); return q; });
+      if (d.job) { $('gap').value = d.job.gap; $('margin').value = d.job.margin; $('charge').value = d.job.charge === 'parts' ? 'auto' : d.job.charge; $('sheetSel').value = d.job.sheet; orderIn = d.job.orderIn || {}; }
       $('sampleNote').hidden = true; last = null; renderParts(); $('msg').textContent = 'Opened ' + f.name;
     } catch (err) { $('msg').textContent = 'That file is not a saved job.'; }
   });
