@@ -478,6 +478,7 @@ let USERS = load('cwf-kit-users', FALLBACK_USERS);
 // {productId, productRowId, name, detail, cat, thick, cost, markup, fixed, price (micros), lengthM, strat}
 let PRODS = load('cwf-kit-products', []);
 let CAT_AT = load('cwf-kit-cat-at', null);
+let CAT_INFO = load('cwf-kit-cat-info', null);
 function saveCfg() { store('cwf-kit-cfg', CFG); }
 $('iRelay').value = CFG.relay; $('iTest').checked = CFG.test; $('iMkMat').value = CFG.mkMat; $('iLabCost').value = CFG.labCost; $('iMkLab').value = CFG.mkLab;
 try { $('iPass').value = sessionStorage.getItem('cwf-relay-pc') || ''; } catch (e) {}
@@ -494,7 +495,7 @@ function renderUsers() {
 }
 function renderProds() {
   const n = new Set(PRODS.map(p => p.productId)).size;
-  $('iCatInfo').textContent = CAT_AT ? 'Catalogue: ' + n + ' products, ' + PRODS.length + ' priced rows, synced ' + new Date(CAT_AT).toLocaleString('en-AU', {dateStyle: 'medium', timeStyle: 'short'}) + '.'
+  $('iCatInfo').textContent = CAT_AT ? 'Catalogue: ' + n + ' products, ' + PRODS.filter(p => !p.noRows).length + ' priced rows' + (CAT_INFO && CAT_INFO.failed ? ', ' + CAT_INFO.failed + ' could not be read' : '') + ', synced ' + new Date(CAT_AT).toLocaleString('en-AU', {dateStyle: 'medium', timeStyle: 'short'}) + '.'
     : 'Catalogue not synced yet' + (PRODS.length ? ' (' + PRODS.length + ' products remembered from copied quotes)' : '') + '.';
 }
 const prodLabel = p => p.name + (p.detail ? ' · ' + p.detail : '');
@@ -556,22 +557,33 @@ async function syncUsers() {
   USERS = us; store('cwf-kit-users', USERS); renderUsers();
   return us.length;
 }
+// A product's entries for the picker: one per priced row, or one bare entry when Factory has no rows for it.
+function entriesOf(prod) {
+  const rs = (prod.rows || []).map(r => rowOf(prod, r));
+  return rs.length ? rs : [{productId: prod.productId, productRowId: '', name: prod.name || '', detail: '', cat: prod.categoryName || '', cost: 0, markup: CFG.mkMat, fixed: false, price: null, strat: prod.pricingStrategy || '', noRows: true}];
+}
+async function getProduct(id) { const d = await relay('GET', '/v1/catalogue/products/' + encodeURIComponent(id)); return d.product || d; }
 async function syncCatalogue(progress) {
-  const list = await allPages('/v1/catalogue/products', 'products');
+  const seen = new Set();
+  const list = (await allPages('/v1/catalogue/products', 'products')).filter(p => p.productId && !seen.has(p.productId) && seen.add(p.productId));
   const rows = [], failed = [];
   let i = 0, done = 0;
   async function worker() {
     while (i < list.length) {
       const p = list[i++];
-      try { const d = await relay('GET', '/v1/catalogue/products/' + encodeURIComponent(p.productId)); const prod = d.product || d; (prod.rows || []).forEach(r => rows.push(rowOf(prod, r))); }
-      catch (e) { if (e.status === 401 || e.status === 403) throw e; failed.push(p.name || p.productId); }
+      try { rows.push(...entriesOf(await getProduct(p.productId))); }
+      catch (e) { if (e.status === 401 || e.status === 403) throw e; failed.push(p); }
       progress(++done, list.length);
     }
   }
   await Promise.all([worker(), worker(), worker(), worker()]);
+  const lost = [];
+  for (const p of failed) {   // second try, one at a time
+    try { rows.push(...entriesOf(await getProduct(p.productId))); } catch (e) { lost.push(p.name || p.productId); }
+  }
   rows.sort((a, b) => a.name.localeCompare(b.name) || a.detail.localeCompare(b.detail, undefined, {numeric: true}));
   const off = rows.filter(r => r.price != null && r.price > 0 && K.unitMicros(r.cost, r.markup, r.fixed) !== r.price);
-  return {products: list.length, rows, failed, off};
+  return {products: list.length, rows, failed: lost, off, noRows: rows.filter(r => r.noRows).length};
 }
 $('iSync').onclick = async () => {
   $('iSync').disabled = true;
@@ -580,10 +592,10 @@ $('iSync').onclick = async () => {
     const nu = await syncUsers();
     setMsg('Reading the catalogue...');
     const r = await syncCatalogue((d, n) => setMsg('Reading the catalogue: ' + d + ' of ' + n + ' products...'));
-    PRODS = r.rows; CAT_AT = new Date().toISOString();
-    let kept = true; try { localStorage.setItem('cwf-kit-products', JSON.stringify(PRODS)); store('cwf-kit-cat-at', CAT_AT); } catch (e) { kept = false; }
+    PRODS = r.rows; CAT_AT = new Date().toISOString(); CAT_INFO = {products: r.products, noRows: r.noRows, failed: r.failed.length};
+    let kept = true; try { localStorage.setItem('cwf-kit-products', JSON.stringify(PRODS)); store('cwf-kit-cat-at', CAT_AT); store('cwf-kit-cat-info', CAT_INFO); } catch (e) { kept = false; }
     renderProds(); renderKits();
-    setMsg((kept ? '' : 'The catalogue is too big to keep on this computer, so it will need syncing again after a reload. ') + 'Synced ' + nu + ' users and ' + r.products + ' products (' + r.rows.length + ' priced rows).' +
+    setMsg((kept ? '' : 'The catalogue is too big to keep on this computer, so it will need syncing again after a reload. ') + 'Synced ' + nu + ' users and ' + r.products + ' products (' + (r.rows.length - r.noRows) + ' priced rows' + (r.noRows ? ', and ' + r.noRows + (r.noRows === 1 ? ' product' : ' products') + ' with no priced rows in Factory, listed with no cost' : '') + ').' +
       (r.off.length ? ' ' + r.off.length + ' row(s) have a Factory sell price that differs from cost + markup, for example ' + r.off.slice(0, 3).map(x => prodLabel(x) + ' ($' + (x.price / 1e6) + ' in Factory, $' + (K.unitMicros(x.cost, x.markup, x.fixed) / 1e6) + ' from cost + markup)').join('; ') + '. Kits use cost + markup, as Factory does for kit lines.' : ' Every row\'s sell price equals cost + markup.') +
       (r.failed.length ? ' Could not read: ' + r.failed.slice(0, 5).join(', ') + (r.failed.length > 5 ? ' and ' + (r.failed.length - 5) + ' more' : '') + '.' : ''), r.failed.length > 0);
   } catch (e) { setMsg(e.message, true); }
@@ -733,25 +745,60 @@ function searchProds(q) {
   }
   return hits;
 }
-function showPick(input, comp) {
-  const box = $('iPick');
-  const hits = searchProds(input.value);
-  pick = {input, comp, hits, on: 0};
-  if (!input.value.trim()) { box.hidden = true; return; }
-  box.innerHTML = hits.length ? hits.map((p, i) => `<button type="button" data-i="${i}"${i ? '' : ' class="on"'}>${esc(prodLabel(p))}<small>${esc([p.cat, '$' + p.cost + ' cost' + (p.fixed ? ' + $' + p.markup : ' + ' + p.markup + '%') + ' = ' + '$' + (K.unitMicros(p.cost, p.markup, p.fixed) / 1e6), p.lengthM ? p.lengthM + ' m lengths' : ''].filter(Boolean).join(' · '))}</small></button>`).join('')
-    : `<p>${PRODS.length ? 'No catalogue product matches. It will go to Factory as a one-off line.' : 'The catalogue is not synced yet: use "Sync catalogue and labour from Factory" in the settings below.'}</p>`;
-  const r = input.getBoundingClientRect();
+const hitHtml = (p, i) => `<button type="button" data-i="${i}"${i ? '' : ' class="on"'}>${esc(prodLabel(p))}<small>${esc([p.cat, p.noRows ? 'no price rows in Factory: enter the cost' : '$' + p.cost + ' cost' + (p.fixed ? ' + $' + p.markup : ' + ' + p.markup + '%') + ' = ' + '$' + (K.unitMicros(p.cost, p.markup, p.fixed) / 1e6), p.lengthM ? p.lengthM + ' m lengths' : ''].filter(Boolean).join(' · '))}</small></button>`;
+let liveT = null, liveN = 0;
+function drawPick() {
+  const box = $('iPick'), P = pick; if (!P) return;
+  let h = P.hits.map(hitHtml).join('');
+  if (P.live && P.live.length) h += '<p>More in Factory, not in the last sync:</p>' + P.live.map((x, j) => `<button type="button" data-r="${j}">${esc(x.name)}<small>${esc([x.categoryName, x.type === 'CATALOGUE_ENTRY_TYPE_PRODUCT' ? 'press to load its rows' : 'a kit or flashing: cannot go in a kit yet'].filter(Boolean).join(' · '))}</small></button>`).join('');
+  if (P.liveMsg) h += `<p>${esc(P.liveMsg)}</p>`;
+  if (!P.hits.length && !(P.live && P.live.length) && !P.liveMsg) h += `<p>${PRODS.length ? 'No match in the synced catalogue. It will go to Factory as a one-off line.' : 'The catalogue is not synced yet: use "Sync catalogue and labour from Factory" in the settings below.'}</p>`;
+  box.innerHTML = h;
+  const r = P.input.getBoundingClientRect();
   box.style.left = (r.left + scrollX) + 'px'; box.style.top = (r.bottom + scrollY + 2) + 'px'; box.style.width = Math.max(r.width, 360) + 'px';
   box.hidden = false;
 }
-function hidePick() { $('iPick').hidden = true; pick = null; }
+function showPick(input, comp) {
+  const q = input.value.trim();
+  pick = {input, comp, hits: searchProds(q), on: 0, live: null, liveMsg: ''};
+  if (!q) { $('iPick').hidden = true; return; }
+  drawPick();
+  // also ask Factory directly, so a product missing from the last sync can still be found
+  clearTimeout(liveT);
+  if (!CFG.relay || !$('iPass').value || q.length < 2) return;
+  const n = ++liveN, P = pick;
+  liveT = setTimeout(async () => {
+    try {
+      const d = await relay('GET', '/v1/catalogue:search?pageSize=40&query=' + encodeURIComponent(q.replace(/×/g, 'x')));
+      if (n !== liveN || pick !== P) return;
+      const have = new Set(PRODS.map(p => p.productId));
+      P.live = (d.hits || []).filter(x => x.type !== 'CATALOGUE_ENTRY_TYPE_FLASHING' && !have.has(x.id)).slice(0, 15);
+      drawPick();
+    } catch (e) { if (n === liveN && pick === P) { P.liveMsg = 'Factory search did not answer: ' + e.message; drawPick(); } }
+  }, 350);
+}
+async function loadLive(j) {
+  const P = pick, x = P && P.live && P.live[j]; if (!x) return;
+  if (x.type !== 'CATALOGUE_ENTRY_TYPE_PRODUCT') return;
+  P.liveMsg = 'Loading ' + x.name + '...'; P.live = []; drawPick();
+  try {
+    const es = entriesOf(await getProduct(x.id));
+    PRODS = PRODS.filter(p => p.productId !== x.id).concat(es);
+    try { localStorage.setItem('cwf-kit-products', JSON.stringify(PRODS)); } catch (e) {}
+    renderProds();
+    if (pick !== P) return;
+    if (es.length === 1) { P.hits = es; choose(0); return; }
+    P.hits = es; P.on = 0; P.liveMsg = ''; drawPick();
+  } catch (e) { P.liveMsg = 'Could not load ' + x.name + ': ' + e.message; drawPick(); }
+}
+function hidePick() { $('iPick').hidden = true; pick = null; clearTimeout(liveT); }
 function choose(i) {
   if (!pick || !pick.hits[i]) return;
   const kel = pick.input.closest('.kit'), ki = kel && +kel.dataset.k, ci = +pick.input.closest('tr').dataset.c;
   applyRow(pick.comp, pick.hits[i]); hidePick(); autosave(); renderKits();
   const nx = document.querySelector(`.kit[data-k="${ki}"] tr[data-c="${ci}"] [data-f=perKit]`); if (nx) nx.select();
 }
-$('iPick').addEventListener('mousedown', e => { const b = e.target.closest('button[data-i]'); if (b) { e.preventDefault(); choose(+b.dataset.i); } });
+$('iPick').addEventListener('mousedown', e => { e.preventDefault(); const b = e.target.closest('button'); if (!b) return; if (b.dataset.i != null) choose(+b.dataset.i); else if (b.dataset.r != null) loadLive(+b.dataset.r); });
 $('kits').addEventListener('keydown', e => {
   if (!pick || e.target !== pick.input || $('iPick').hidden) return;
   const bs = $('iPick').querySelectorAll('button');
@@ -771,6 +818,7 @@ $('iRefresh').onclick = () => {
     if (c.kind === 'catalogue' && c.productId) {
       const p = PRODS.find(p => sameRow(p, c));
       if (!p) { gone.push(where + ': ' + prodLabel(c)); return; }
+      if (p.noRows) return;   // Factory holds no price for it: keep the typed cost
       const before = K.unitMicros(c.cost, c.markup, c.markupFixed);
       if (p.cost !== c.cost || p.markup !== c.markup || !!p.fixed !== !!c.markupFixed) { applyRow(c, p); ch.push(where + ': ' + c.name + ' $' + before / 1e6 + ' to $' + K.unitMicros(c.cost, c.markup, c.markupFixed) / 1e6); }
     }
