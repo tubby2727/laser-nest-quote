@@ -73,7 +73,7 @@ h2{font-size:20px;margin-bottom:10px}
 .parts .qn{width:76px}.parts .t{width:72px}.parts .b{width:52px}
 .parts .nm{font-weight:600;overflow-wrap:anywhere}
 .parts td:nth-child(2){min-width:170px}
-.parts select[data-f=material]{width:118px}.parts select[data-f=rotation]{width:104px}
+.parts select[data-f=material]{width:118px}.parts select.kt{width:130px}.parts select[data-f=rotation]{width:104px}
 .parts svg{width:48px;height:36px;display:block}
 .warn{font-size:13px;color:var(--mut)}
 .bad{color:var(--red)}
@@ -102,7 +102,7 @@ h2{font-size:20px;margin-bottom:10px}
     <input id="fileIn" type="file" accept=".dxf,.DXF" multiple hidden>
   </div>
   <p class="mut" id="sampleNote" hidden style="font-size:13px;margin:0 0 8px">Example job: three of your bracket DXFs. Drop your own files to add to it, or clear it.</p>
-  <div class="scroll"><table class="parts" id="partsT"><thead><tr><th></th><th>Part</th><th>Qty</th><th>Material</th><th>Thick mm</th><th>Rotate</th><th></th></tr></thead><tbody></tbody></table></div>
+  <div class="scroll"><table class="parts" id="partsT"><thead><tr><th></th><th>Part</th><th>Qty</th><th>Kit</th><th>Material</th><th>Thick mm</th><th>Rotate</th><th></th></tr></thead><tbody></tbody></table></div>
   <div class="go" style="margin-top:10px"><button id="clearAll">Clear all parts</button></div>
 
   <h2 style="margin-top:22px">Job settings</h2>
@@ -348,7 +348,30 @@ function KIT_CORE() {
     return {bad, lines, total};
   }
 
-  return {line, kitPrice, jobPrice, unitMicros, num, factoryLine, factoryQuote, fromFactory, compare, firstLine, DISPLAY_ALL, HIDE_ON_QUOTE};
+  // The nest's price for one kit's parts, as two kit lines that add up to it:
+  // Laser Cutting hours at the labour rate, and "Laser cut parts" carrying the rest
+  // (material, extra machine rate, secondary processes, setup, margin), cost + markup.
+  // o: {kitQty, share (micros, sell), hours, name, user {id, name}, labour {cost, markup}, markup}
+  function laserComponents(o) {
+    const kq = q4(o.kitQty), out = [], warn = [];
+    if (!(kq > 0)) return {comps: out, warn: ['The kit has no qty.'], total: 0};
+    let rest = o.share;
+    if (o.hours > 0) {
+      const h = {kind: 'labour', name: o.user.name, userId: o.user.id, perKit: Math.round(o.hours / num(o.kitQty) * 10000) / 10000, cost: o.labour.cost, markup: o.labour.markup, from: 'nest'};
+      if (h.perKit > 0) { out.push(h); rest -= line(h, o.kitQty).total; }
+    }
+    if (rest > 0) {
+      const u = mulDiv(rest, 10000, kq * 100) * 100;          // sell price per kit, 4 dp
+      const mk = num(o.markup);
+      let c = Math.round(u * 100 / (100 + mk));
+      for (const d of [0, 1, -1, 2, -2, 3, -3]) { if (unitMicros((c + d) / 1e6, mk) === u) { c += d; break; } }
+      out.unshift({kind: 'oneoff', name: o.name, perKit: 1, cost: c / 1e6, markup: mk, from: 'nest'});
+    } else if (rest < 0) warn.push('The laser cutting hours alone are worth more than the nest price for these parts, so there is no "laser cut parts" line.');
+    const total = out.reduce((s, c) => s + line(c, o.kitQty).total, 0);
+    return {comps: out, warn, total};
+  }
+
+  return {line, kitPrice, jobPrice, unitMicros, num, laserComponents, factoryLine, factoryQuote, fromFactory, compare, firstLine, DISPLAY_ALL, HIDE_ON_QUOTE};
 }
 if (typeof module !== 'undefined') module.exports = KIT_CORE;
 </script>
@@ -420,6 +443,7 @@ body:not(.v-items) #items{display:none}
     <input id="iOpenFile" type="file" accept=".json" hidden>
     <span class="mut" style="margin-left:8px">Copy kits from Factory quote #</span><input id="iCopyNo" style="width:90px" placeholder="287"><button id="iCopy">Copy</button>
     <button id="iRefresh">Update prices from Factory</button>
+    <button id="iLaser">Update laser lines from the nest</button>
     <span id="iFq"></span>
   </div>
   <div id="kits"></div>
@@ -464,6 +488,7 @@ const setMsg = (t, bad) => { $('iSetMsg').textContent = t; $('iSetMsg').classNam
 const tabs = document.querySelectorAll('.tabs button');
 function showTab(v) {
   document.body.classList.toggle('v-items', v === 'items');
+  if (v === 'nest' && window.cwfNest) window.cwfNest.refresh();
   tabs.forEach(b => b.setAttribute('aria-selected', String(b.dataset.v === v)));
   store('cwf-tab', v);
 }
@@ -606,6 +631,7 @@ $('iSync').onclick = async () => {
 const blankJob = () => ({type: 'cwf-kit-job', v: 1, job: '', customer: null, factoryQuote: null, kits: []});
 let J = load('cwf-kit-job', null) || blankJob();
 const autosave = () => store('cwf-kit-job', J);
+window.cwfKits = {list: () => J.kits.map((k, i) => ({id: k.id, label: (k.item || K.firstLine(k.text) || 'Kit ' + (i + 1)).slice(0, 40)}))};
 const newKit = () => ({id: uid(), item: '', text: '', qty: 1, components: []});
 function newComp(kind) {
   if (kind === 'labour') { const u = USERS.find(u => /workshop/i.test(u.name)) || USERS[0] || {}; return Object.assign({kind, name: u.name || '', userId: u.id || '', perKit: 1}, labourRate(u), {from: 'manual'}); }
@@ -648,6 +674,7 @@ function compRow(k, c, ci) {
     nameCell = `<input data-f="prod" autocomplete="off" value="${esc(c.productId ? prodLabel(c) : c.name)}" placeholder="Search the catalogue, e.g. EA 40x40">` +
       (c.productId ? (c.lengthM ? `<small>${c.lengthM} m lengths</small>` : '') : `<small class="bad">Not linked to a Factory product yet: goes as a one-off line</small>`);
   } else nameCell = `<input data-f="name" value="${esc(c.name)}" placeholder="e.g. Hot dip galv, Delivery">`;
+  if (c.from === 'nest') nameCell += '<small>From the laser nest: "Update laser lines from the nest" replaces it</small>';
   return `<tr data-c="${ci}">
     <td><select class="w-t" data-f="kind"><option value="catalogue"${kind === 'catalogue' ? ' selected' : ''}>Product</option><option value="labour"${kind === 'labour' ? ' selected' : ''}>Labour h</option><option value="oneoff"${kind === 'oneoff' ? ' selected' : ''}>One-off</option></select></td>
     <td class="nm">${nameCell}</td>
@@ -832,10 +859,42 @@ $('iRefresh').onclick = () => {
     (gone.length ? '\nNot in the synced catalogue any more: ' + gone.slice(0, 8).join('; ') : ''), gone.length > 0);
 };
 
+// ---------- laser lines from the nest ----------
+const hrs = s => Math.round(s / 36) / 100;
+const shortName = n => String(n).replace(/\s*\([^)]*\)/g, '').replace(/\s*-?\s*\d+\s*(off|pcs|pc)\b/i, '').trim() || String(n);
+$('iLaser').onclick = () => {
+  const L = window.cwfNest && window.cwfNest.laserByKit();
+  if (!L) { msg('Nest and price the parts on the Laser nest tab first, and pick a kit for each part there.', true); return; }
+  const u = USERS.find(u => /laser/i.test(u.name)) || FALLBACK_USERS[0];
+  const out = [], warn = [];
+  let sent = 0, tagged = 0;
+  J.kits.forEach(k => {
+    const was = k.components.filter(c => c.from === 'nest').length;
+    k.components = k.components.filter(c => c.from !== 'nest');
+    const X = L.kits[k.id];
+    if (!X) { if (was) out.push((k.item || K.firstLine(k.text)) + ': laser lines removed (no parts tagged to it now)'); return; }
+    tagged += Math.round(X.share / 1e4) * 1e4;
+    const names = X.parts.map(p => shortName(p.name) + ' ×' + p.qty).join(', ');
+    const r = K.laserComponents({kitQty: k.qty, share: X.share, hours: X.secs / 3600, name: 'Laser cut parts: ' + names, user: {id: u.id, name: u.name}, labour: labourRate(u), markup: CFG.mkMat});
+    k.components = r.comps.concat(k.components);
+    sent += r.total;
+    r.warn.forEach(w => warn.push((k.item || K.firstLine(k.text)) + ': ' + w));
+    out.push((k.item || K.firstLine(k.text) || 'Kit') + ': ' + fmt(r.total) + ' for ' + names + ', including ' + hrs(X.secs) + ' h laser cutting');
+  });
+  const orphan = Object.keys(L.kits).filter(id => !J.kits.some(k => k.id === id));
+  orphan.forEach(id => { L.none.share += L.kits[id].share; L.none.parts.push(...L.kits[id].parts); });
+  autosave(); renderKits();
+  const diff = sent - tagged;
+  msg('Nest total ' + fmt(L.total) + (L.stale ? ' (parts changed since the last nest: press Nest and price again for an up-to-date split)' : '') + '.\n' + out.join('\n') +
+    (L.none.parts.length ? '\nNot in a kit: ' + L.none.parts.map(p => shortName(p.name) + ' ×' + p.qty).join(', ') + ' (' + fmt(L.none.share) + ')' : '') +
+    '\nKit laser lines add up to ' + fmt(sent) + (Math.abs(diff) < 10000 * J.kits.length ? ', the nest price of the tagged parts' + (diff ? ' (' + (diff > 0 ? '+' : '') + fmt(diff) + ' from rounding to the cent)' : '') + '.' : ', but the tagged parts come to ' + fmt(tagged) + '.') +
+    (warn.length ? '\n' + warn.join('\n') : ''), L.stale || warn.length > 0 || L.none.parts.length > 0);
+};
+
 // ---------- save / open ----------
 function cleanJob() {
   return {type: 'cwf-kit-job', v: 1, job: J.job || '', customer: J.customer, factoryQuote: J.factoryQuote,
-    kits: J.kits.map(k => ({item: k.item, text: k.text, qty: k.qty, components: k.components.map(c => { const o = Object.assign({}, c); delete o.src; return o; })}))};
+    kits: J.kits.map(k => ({id: k.id, item: k.item, text: k.text, qty: k.qty, components: k.components.map(c => { const o = Object.assign({}, c); delete o.src; return o; })}))};
 }
 async function saveText(filename, data) {
   try {
@@ -852,7 +911,7 @@ $('iOpenFile').onchange = e => {
     try {
       const d = JSON.parse(t);
       if (!Array.isArray(d.kits)) throw 0;
-      J = Object.assign(blankJob(), d, {kits: d.kits.map(k => Object.assign(newKit(), k, {id: uid(), components: (k.components || []).map(c => Object.assign({from: 'manual'}, c, c.kind === 'labour' && c.perKit == null && c.hoursPerKit != null ? {perKit: c.hoursPerKit} : {}))}))});
+      J = Object.assign(blankJob(), d, {kits: d.kits.map(k => Object.assign(newKit(), k, {id: k.id || uid(), components: (k.components || []).map(c => Object.assign({from: 'manual'}, c, c.kind === 'labour' && c.perKit == null && c.hoursPerKit != null ? {perKit: c.hoursPerKit} : {}))}))});
       if (typeof J.customer === 'string') J.customer = null;
       autosave(); renderKits(); msg('Opened ' + f.name);
     } catch (err) { msg('That file is not a saved kit job.', true); }
@@ -1601,7 +1660,8 @@ function thumb(p, color) {
 }
 function renderParts() {
   const tb = $('partsT').tBodies[0];
-  if (!parts.length) { tb.innerHTML = `<tr><td colspan="7" class="empty">No parts yet. Drop DXF files above.</td></tr>`; return; }
+  if (!parts.length) { tb.innerHTML = `<tr><td colspan="8" class="empty">No parts yet. Drop DXF files above.</td></tr>`; return; }
+  const kits = window.cwfKits ? window.cwfKits.list() : [];
   tb.innerHTML = parts.map((p, i) => {
     const matOpts = Object.keys(MATS).map(m => `<option${m === p.material ? ' selected' : ''}>${esc(m)}</option>`).join('');
     const rot = [['90','90° steps'],['180','180° only'],['none','None'],['45','45° steps'],['15','15° steps']].map(([v, l]) => `<option value="${v}"${v === p.rotation ? ' selected' : ''}>${l}</option>`).join('');
@@ -1614,11 +1674,12 @@ function renderParts() {
     const add = avail.length ? `<select data-padd aria-label="Add a secondary process"><option value="">+ Secondary process</option>${avail.map(d => `<option value="${esc(d.id)}">${esc(d.name)}</option>`).join('')}</select>` : '';
     return `<tr class="prow" data-k="${p.key}"><td>${thumb(p, COLORS[i % COLORS.length])}</td><td><div class="nm">${esc(p.name)}</div><div class="warn">${size} · ${(p.cutLen / 1000).toFixed(2)} m cut · ${p.pierces} pierces</div>${w}</td>
     <td><input class="qn" data-f="qty" type="number" min="0" step="1" value="${p.qty}" aria-label="Quantity"></td>
+    <td><select class="kt" data-f="kit" aria-label="Kit on the Items tab"><option value="">None</option>${kits.map(k => `<option value="${esc(k.id)}"${k.id === p.kit ? ' selected' : ''}>${esc(k.label)}</option>`).join('')}${p.kit && !kits.some(k => k.id === p.kit) ? `<option value="${esc(p.kit)}" selected>(kit removed)</option>` : ''}</select></td>
     <td><select data-f="material" aria-label="Material">${matOpts}</select></td>
     <td><input class="t" data-f="thickness" type="number" min="0.5" step="0.1" value="${p.thickness}" aria-label="Thickness"></td>
     <td><select data-f="rotation" aria-label="Rotation">${rot}</select></td>
     <td><button class="x" data-del="${p.key}" aria-label="Remove part">×</button></td></tr>
-    <tr class="pr" data-k="${p.key}"><td colspan="7"><div class="chips">${chips}${add}</div></td></tr>`;
+    <tr class="pr" data-k="${p.key}"><td colspan="8"><div class="chips">${chips}${add}</div></td></tr>`;
   }).join('');
 }
 $('partsT').addEventListener('change', e => {
@@ -1627,6 +1688,7 @@ $('partsT').addEventListener('change', e => {
   if (e.target.hasAttribute('data-padd')) { const id = e.target.value; if (id) { p.procs.push({id, n: 1}); renderParts(); reprice(); } return; }
   if (e.target.dataset.pc) { const x = p.procs.find(q => q.id === e.target.dataset.pc); if (x) x.n = Math.max(0, +e.target.value || 0); reprice(); return; }
   const f = e.target.dataset.f; if (!f) return;
+  if (f === 'kit') { p.kit = e.target.value; return; }   // the kit split is worked out from the last nest, no re-nest needed
   p[f] = (f === 'material' || f === 'rotation') ? e.target.value : Math.max(0, +e.target.value || 0);
   if (f === 'material') renderParts();
   stale();
@@ -1706,7 +1768,21 @@ function procCost(p, g) {
   }
   return {each, used, det};
 }
-function stale() { if (last) { $('pSub').textContent = 'Changed since last run: press Nest and price again.'; } }
+let nestDirty = false;
+function stale() { nestDirty = true; if (last) { $('pSub').textContent = 'Changed since last run: press Nest and price again.'; } }
+// The last nest's price split by the kit each part is tagged to (Items tab). Money in micros, sell price.
+window.cwfNest = {
+  laserByKit() {
+    if (!last) return null;
+    const kits = {}, none = {share: 0, secs: 0, parts: []};
+    last.lines.forEach(l => {
+      const K2 = l.p.kit ? (kits[l.p.kit] = kits[l.p.kit] || {share: 0, secs: 0, parts: []}) : none;
+      K2.share += Math.round(l.total * 1e6); K2.secs += l.secs || 0; K2.parts.push({name: l.p.name, qty: l.p.qty});
+    });
+    return {total: Math.round(last.total * 1e6), secs: last.secs, kits, none, stale: nestDirty};
+  },
+  refresh() { renderParts(); }
+};
 
 // ---------- nesting via worker ----------
 const workerSrc = `const C=(${NEST_CORE.toString()})();onmessage=e=>{const d=e.data;try{const r=C.nestGroup(d.items,d.sheet,d.opts,(a,b)=>postMessage({p:a/b}));postMessage({done:r});}catch(err){postMessage({err:String(err.message||err)});}};`;
@@ -1751,7 +1827,7 @@ async function run() {
     }
   } catch (e) { $('pSub').textContent = 'Nesting failed: ' + e.message; $('run').disabled = false; return; }
   $('run').disabled = false; $('progTxt').textContent = 'Done';
-  last = price(results); renderResult();
+  last = price(results); nestDirty = false; renderResult();
 }
 $('run').onclick = run;
 $('ordBox').addEventListener('change', e => { const m = e.target.dataset.ord; if (m != null) { orderIn[m] = e.target.checked; reprice(); } });
@@ -1818,7 +1894,7 @@ function price(results, mode) {
       proc += lp;
       const names = (p.procs || []).map(x => { const d = PROCS.find(q => q.id === x.id); if (!d) return ''; return d.unit === 'item' ? `${d.name} ×${x.n}` : d.unit === 'min' ? `${d.name} ${x.n} min` : d.name; }).filter(Boolean);
       const procEach = pc.det.map(d => ({name: d.name, each: d.each}));
-      lines.push({p, g, procEach, procEachTotal: pc.each, laser: lm, mat: lmat, deliv: ldel, setup: ls, proc: lp, procNames: names, base: lm + lmat + ldel + ls + lp, unplaced, timeEach: c.per[p.key].time});
+      lines.push({p, g, secs: c.totalS * c.per[p.key].time * p.qty / tSum, procEach, procEachTotal: pc.each, laser: lm, mat: lmat, deliv: ldel, setup: ls, proc: lp, procNames: names, base: lm + lmat + ldel + ls + lp, unplaced, timeEach: c.per[p.key].time});
     }
     mat += matCost; laser += c.machineCost + c.gasCost; secs += c.totalS; sheets += c.nSheets; kg += c.kg; cutM += c.cutM; pierces += c.pierces;
   }
@@ -1965,7 +2041,7 @@ ${PL.length ? `<h2>Secondary processes</h2><table><tr><th>Process</th><th>Part</
 };
 
 // ---------- save / open job ----------
-$('saveJob').onclick = () => saveFile(fname('.json'), JSON.stringify({v: 1, name: $('jobName').value, customer: $('customer').value, quoteNo: $('quoteNo').value, parts: parts.map(p => ({name: p.name, qty: p.qty, material: p.material, thickness: p.thickness, rotation: p.rotation, procs: p.procs, pieces: p.pieces, warnings: p.warnings})), job: {gap: $('gap').value, margin: $('margin').value, charge: $('charge').value, sheet: $('sheetSel').value, orderIn, rush: $('rush').checked}}));
+$('saveJob').onclick = () => saveFile(fname('.json'), JSON.stringify({v: 1, name: $('jobName').value, customer: $('customer').value, quoteNo: $('quoteNo').value, parts: parts.map(p => ({name: p.name, qty: p.qty, material: p.material, thickness: p.thickness, rotation: p.rotation, kit: p.kit || '', procs: p.procs, pieces: p.pieces, warnings: p.warnings})), job: {gap: $('gap').value, margin: $('margin').value, charge: $('charge').value, sheet: $('sheetSel').value, orderIn, rush: $('rush').checked}}));
 $('openJob').onclick = () => $('openFile').click();
 $('openFile').onchange = e => {
   const f = e.target.files[0]; if (!f) return;
