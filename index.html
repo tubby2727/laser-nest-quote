@@ -371,7 +371,73 @@ function KIT_CORE() {
     return {comps: out, warn, total};
   }
 
-  return {line, kitPrice, jobPrice, unitMicros, num, laserComponents, factoryLine, factoryQuote, fromFactory, compare, firstLine, DISPLAY_ALL, HIDE_ON_QUOTE};
+  // ---------- Bluebeam takeoff ----------
+  function parseCSV(text) {
+    text = String(text).replace(/^﻿/, '');
+    const rows = []; let row = [], f = '', q = false;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (q) { if (ch === '"') { if (text[i + 1] === '"') { f += '"'; i++; } else q = false; } else f += ch; }
+      else if (ch === '"') q = true;
+      else if (ch === ',') { row.push(f); f = ''; }
+      else if (ch === '\n' || ch === '\r') { if (ch === '\r' && text[i + 1] === '\n') i++; row.push(f); rows.push(row); row = []; f = ''; }
+      else f += ch;
+    }
+    if (f !== '' || row.length) { row.push(f); rows.push(row); }
+    const head = (rows.shift() || []).map(h => h.trim());
+    return rows.filter(r => r.some(x => x.trim() !== '')).map(r => { const o = {}; head.forEach((h, i) => { o[h] = (r[i] || '').trim(); }); return o; });
+  }
+  const UNIT = {mm: ['m', 0.001], cm: ['m', 0.01], m: ['m', 1], 'sq mm': ['m2', 1e-6], 'sq cm': ['m2', 1e-4], 'sq m': ['m2', 1], 'm²': ['m2', 1], 'mm²': ['m2', 1e-6], count: ['ea', 1]};
+  const numOf = v => num(String(v || '').replace(/,/g, ''));
+  // Markups List CSV -> one entry per Subject with its quantity per Item (in m, m2 or each), Off applied.
+  function takeoff(rows) {
+    const subs = {}, warn = [];
+    rows.forEach((r, i) => {
+      const subject = (r.Subject || '').trim(); if (!subject) return;
+      const unitTxt = (r['Measurement Unit'] || '').trim().toLowerCase();
+      let u = UNIT[unitTxt], val = numOf(r.Measurement);
+      if (!u && !unitTxt && numOf(r.Count) > 0) { u = UNIT.count; val = numOf(r.Count); }
+      if (!u) { warn.push('Row ' + (i + 2) + ' (' + subject + '): unit "' + (r['Measurement Unit'] || '') + '" is not a length, area or count, so it was left out.'); return; }
+      const off = numOf(r.Off) > 0 ? numOf(r.Off) : 1;
+      const item = (r.Item || '').trim() || 'No item';
+      const key = subject.toLowerCase() + '|' + u[0];
+      const S = subs[key] = subs[key] || {subject, unit: u[0], items: {}, total: 0, marks: 0};
+      const q = val * u[1] * off;
+      const I = S.items[item] = S.items[item] || {qty: 0, maxOff: 0};
+      I.qty += q; I.maxOff = Math.max(I.maxOff, off); S.total += q; S.marks++;
+    });
+    return {subjects: Object.values(subs).sort((a, b) => a.subject.localeCompare(b.subject)), warn};
+  }
+  // "SHS 50x50x3.0 (Blue)" -> ['shs', '50x50x3']
+  function tokens(s) {
+    return String(s || '').toLowerCase().replace(/×/g, 'x').replace(/\(.*?\)/g, ' ').replace(/(\d)\s*x\s*(?=\d)/g, '$1x')
+      .split(/[^a-z0-9.x]+|-/).map(t => t.replace(/(\d)\.0+(?=x|$)/g, '$1').replace(/^\.+|\.+$/g, '')).filter(t => t && t !== 'x');
+  }
+  // Catalogue rows whose name + description contain every word of the Subject (dimensions compared without ".0").
+  function matchSubject(subject, rows) {
+    const lc = String(subject).trim().toLowerCase();
+    const exact = rows.filter(r => String(r.detail).toLowerCase() === lc || (r.name + ' ' + r.detail).toLowerCase() === lc);
+    if (exact.length) return exact;
+    const want = tokens(subject); if (!want.length) return [];
+    return rows.filter(r => { const have = tokens(r.name + ' ' + r.detail + ' ' + (r.cat || '')); return want.every(w => have.some(h => h === w || (/^[a-z]+$/.test(w) && h.indexOf(w) === 0))); });
+  }
+  // Stock size of a row: metres per length, or m2 per sheet from "1200x2400" in its description.
+  function stockOf(row, unit) {
+    if (!row) return null;
+    if (unit === 'm') return row.lengthM || null;
+    if (unit === 'm2') { const m = String(row.detail || '').replace(/×/g, 'x').match(/(\d{3,4})\s*x\s*(\d{3,4})(?!\s*x\s*\d)/); return m ? Math.round(+m[1] * +m[2] / 1e3) / 1e3 : null; }
+    return 1;
+  }
+  // Job total -> stock units bought (rounded up unless exact), shared across kits in proportion to their takeoff.
+  function shareStock(S, stock, exact) {
+    const units = stock > 0 ? S.total / stock : S.total;
+    const buy = exact || S.unit === 'ea' ? Math.round(units * 10000) / 10000 : Math.ceil(units - 1e-9);
+    const out = {};
+    Object.keys(S.items).forEach(it => { out[it] = S.total > 0 ? buy * S.items[it].qty / S.total : 0; });
+    return {buy, units, byItem: out};
+  }
+
+  return {line, kitPrice, jobPrice, unitMicros, num, laserComponents, parseCSV, takeoff, tokens, matchSubject, stockOf, shareStock, factoryLine, factoryQuote, fromFactory, compare, firstLine, DISPLAY_ALL, HIDE_ON_QUOTE};
 }
 if (typeof module !== 'undefined') module.exports = KIT_CORE;
 </script>
@@ -420,6 +486,11 @@ body:not(.v-items) #items{display:none}
 .iset .set label{grid-column:span 1}
 .iset .wide{grid-column:1/-1}
 .ulist{font-size:14px;margin:6px 0}
+#iTake .tk{border:1px solid var(--line);border-radius:10px;padding:14px;margin:16px 0;background:var(--zone)}
+#iTake h3{font-size:18px;margin-bottom:4px}
+#iTake td.nm{min-width:260px}
+#iTake .w-s{width:90px}
+#iTake tr.miss td{color:var(--red)}
 #iPick{position:absolute;z-index:20;background:var(--bg);border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.18);max-height:340px;overflow:auto;min-width:320px}
 #iPick button{display:block;width:100%;text-align:left;border:0;border-radius:0;border-bottom:1px solid var(--line);min-height:0;padding:7px 10px;font-size:14px;background:none}
 #iPick button.on,#iPick button:hover{background:var(--zone)}
@@ -444,8 +515,10 @@ body:not(.v-items) #items{display:none}
     <span class="mut" style="margin-left:8px">Copy kits from Factory quote #</span><input id="iCopyNo" style="width:90px" placeholder="287"><button id="iCopy">Copy</button>
     <button id="iRefresh">Update prices from Factory</button>
     <button id="iLaser">Update laser lines from the nest</button>
+    <button id="iBB">Import Bluebeam CSV</button><input id="iBBFile" type="file" accept=".csv" hidden>
     <span id="iFq"></span>
   </div>
+  <div id="iTake"></div>
   <div id="kits"></div>
   <div class="irow"><button class="pri" id="iAddKit">Add kit</button></div>
   <div class="isend"><button class="pri" id="iSend">Send to Factory as a draft quote</button><span class="mut" style="font-size:13px">One kit line per kit. The parts inside show on the work order, not on the customer's quote PDF.</span></div>
@@ -465,9 +538,11 @@ body:not(.v-items) #items{display:none}
     <div class="irow"><button id="iCheck">Check connection</button><button id="iSync">Sync catalogue and labour from Factory</button></div>
     <div class="msg" id="iSetMsg" role="status"></div>
     <div class="ulist mut" id="iCatInfo"></div>
+    <div class="irow"><span class="mut">Bluebeam tool set for</span><select id="iBtxFam" style="min-width:240px"><option value="">Sync the catalogue first</option></select><button id="iBtx">Make tool set (.btx)</button></div>
     <div class="ulist mut" id="iUserList"></div>
   </details>
   <div id="iPick" hidden></div>
+  <script id="btxTpl" type="application/json">{"Count": {"raw": "<<\/Version 1/DS(font: Helvetica 12pt; text-align:center; line-height:13.8pt; color:{{HEX}})/CountStyle/Checkmark/DepthUnit[<<\/Type/NumberFormat/U(mm)/C 0.3527778/D 100/FD true/SS()>>]/MeasurementTypes 128/BBMeasure<<\/Type/Measure/Subtype/RL/R(1 mm = 20 mm)/X[<<\/Type/NumberFormat/U(mm)/C 7.055555/D 100/SS()>>]/D[<<\/Type/NumberFormat/U(m)/C 0.0009999999/D 100/SS()>>]/A[<<\/Type/NumberFormat/U(sq m)/C 0.0000009999999/D 100/FD true/SS()>>]/T[<<\/Type/NumberFormat/U(\\260)/C 1/D 100/FD true/PS()/SS()>>]/V[<<\/Type/NumberFormat/U(cu m)/C 0.0000000009999997/D 100/FD true/SS()>>]/TargetUnitConversion 0.3527778>>/NumCounts 1/AP<<\/N/BBObjPtr_{{ID}}>>/IT/PolygonCount/Vertices[4.5 11.05393 6.538075 13.092 11.05611 8.569462 20.45741 17.97528 22.5 15.9417 11.06155 4.500005]/IC[{{RGB}}]/RC(<?xml version=\"1.0\"?><body xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\" xfa:contentType=\"text/html\" xfa:APIVersion=\"BluebeamPDFRevu:2018\" xfa:spec=\"2.2.0\" style=\"font:Helvetica 12pt; text-align:center; line-height:13.8pt; color:{{HEX}}\" xmlns=\"http://www.w3.org/1999/xhtml\"><p><\/p><\/body>)/Label()/Subj({{SUBJ}})/BSIColumnData[{{COLS}}]/Subtype/Polygon/Rect[0 0 27 22.47528]/Contents(1)/F 4/C[{{RGB}}]/BS<<\/W 0/Type/Border/S/S>>>>", "data": "<<\/Length 134/Type/XObject/Subtype/Form/FormType 1/BBox[0 0 27 22.47528]/Resources<<\/ProcSet[/PDF]>>/Matrix[1 0 0 1 0 0]>>\nstream\n{{RGB}} RG 0 w {{RGB}} rg 4.5 11.05393 m 6.538075 13.092 l 11.05611 8.569462 l 20.45741 17.97528 l 22.5 15.9417 l 11.06155 4.500005 l h f \nendstream", "x": "13.5", "y": "11.23764"}, "Area": {"raw": "<<\/DS(font: Helvetica 12pt; text-align:center; line-height:13.8pt; color:{{HEX}})/Cap true/AlignOnSegment true/MeasurementTypes 129/SlopeType 1/PitchRun 12/IT/PolygonDimension/Vertices[5.5 77.5706 75.04173 90.2146 73.77733 5.5]/FillOpacity 1/RC(<?xml version=\"1.0\"?><body xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\" xfa:contentType=\"text/html\" xfa:APIVersion=\"BluebeamPDFRevu:2018\" xfa:spec=\"2.2.0\" style=\"font:Helvetica 12pt; text-align:center; line-height:13.8pt; color:{{HEX}}\" xmlns=\"http://www.w3.org/1999/xhtml\"><p><\/p><\/body>)/Label()/Subj({{SUBJ}})/Measure/BBObjPtr_{{ID}}/DepthUnit[<<\/Type/NumberFormat/U(mm)/C 0.3527778/D 100/FD true/SS()>>]/BSIColumnData[{{COLS}}]/Subtype/Polygon/Rect[0 0 83.28569 95.7146]/Contents()/F 4/C[{{RGB}}]>>", "data": "<<\/Type/Measure/Subtype/RL/R(1 mm = 20 mm)/X[<<\/Type/NumberFormat/U(mm)/C 7.055555/D 100/SS()>>]/D[<<\/Type/NumberFormat/U(mm)/C 1/D 100/SS()>>]/A[<<\/Type/NumberFormat/U(sq m)/C 0.0000009999999/D 100/FD true/SS()>>]/T[<<\/Type/NumberFormat/U(\\260)/C 1/D 100/FD true/PS()/SS()>>]/V[<<\/Type/NumberFormat/U(cu m)/C 0.0000000009999997/D 100/FD true/SS()>>]/TargetUnitConversion 0.3527778>>", "x": "5.5", "y": "5.5"}, "Polylength": {"raw": "<<\/RiseDrop 0/DS(font: Helvetica 12pt; text-align:center; line-height:13.8pt; color:{{HEX}})/Cap true/AlignOnSegment true/MeasurementTypes 130/IT/PolyLineDimension/Vertices[5.5 5.5 612.4102 21.9371]/IC[{{RGB}}]/RC(<?xml version=\"1.0\"?><body xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\" xfa:contentType=\"text/html\" xfa:APIVersion=\"BluebeamPDFRevu:2018\" xfa:spec=\"2.2.0\" style=\"font:Helvetica 12pt; text-align:center; line-height:13.8pt; color:{{HEX}}\" xmlns=\"http://www.w3.org/1999/xhtml\"><p><\/p><\/body>)/Label()/Subj({{SUBJ}})/Measure/BBObjPtr_{{ID}}/DepthUnit[<<\/Type/NumberFormat/U(mm)/C 0.3527778/D 100/FD true/SS()>>]/BSIColumnData[{{COLS}}]/Subtype/PolyLine/Rect[0 0 617.9102 38.65977]/Contents()/F 4/C[{{RGB}}]>>", "data": "<<\/Type/Measure/Subtype/RL/R(1 mm = 20 mm)/X[<<\/Type/NumberFormat/U(mm)/C 7.055555/D 100/SS()>>]/D[<<\/Type/NumberFormat/U(mm)/C 1/D 100/SS()>>]/A[<<\/Type/NumberFormat/U(sq m)/C 0.0000009999999/D 100/FD true/SS()>>]/T[<<\/Type/NumberFormat/U(\\260)/C 1/D 100/FD true/PS()/SS()>>]/V[<<\/Type/NumberFormat/U(cu mm)/C 1/D 100/FD true/SS()>>]/TargetUnitConversion 0.3527778>>", "x": "5.5", "y": "5.5"}}</script>
 </section>
 <script>
 {
@@ -519,6 +594,7 @@ function renderUsers() {
     ' Users without both rates in Factory use the defaults above.';
 }
 function renderProds() {
+  if (typeof renderBtx === 'function' && $('iBtxFam')) setTimeout(renderBtx);
   const n = new Set(PRODS.map(p => p.productId)).size;
   $('iCatInfo').textContent = CAT_AT ? 'Catalogue: ' + n + ' products, ' + PRODS.filter(p => !p.noRows).length + ' priced rows' + (CAT_INFO && CAT_INFO.failed ? ', ' + CAT_INFO.failed + ' could not be read' : '') + ', synced ' + new Date(CAT_AT).toLocaleString('en-AU', {dateStyle: 'medium', timeStyle: 'short'}) + '.'
     : 'Catalogue not synced yet' + (PRODS.length ? ' (' + PRODS.length + ' products remembered from copied quotes)' : '') + '.';
@@ -675,6 +751,7 @@ function compRow(k, c, ci) {
       (c.productId ? (c.lengthM ? `<small>${c.lengthM} m lengths</small>` : '') : `<small class="bad">Not linked to a Factory product yet: goes as a one-off line</small>`);
   } else nameCell = `<input data-f="name" value="${esc(c.name)}" placeholder="e.g. Hot dip galv, Delivery">`;
   if (c.from === 'nest') nameCell += '<small>From the laser nest: "Update laser lines from the nest" replaces it</small>';
+  if (c.from === 'bluebeam') nameCell += `<small>From the Bluebeam takeoff${c.takeoff ? ' (' + esc(c.takeoff) + ')' : ''}: ${+(c.jobQty || 0).toFixed(4)} for the whole kit</small>`;
   return `<tr data-c="${ci}">
     <td><select class="w-t" data-f="kind"><option value="catalogue"${kind === 'catalogue' ? ' selected' : ''}>Product</option><option value="labour"${kind === 'labour' ? ' selected' : ''}>Labour h</option><option value="oneoff"${kind === 'oneoff' ? ' selected' : ''}>One-off</option></select></td>
     <td class="nm">${nameCell}</td>
@@ -729,7 +806,8 @@ $('kits').addEventListener('input', e => {
   const k = J.kits[+kel.dataset.k], f = t.dataset.f, tr = t.closest('tr[data-c]');
   if (!tr) {
     if (f === 'item' || f === 'text') k[f] = t.value;
-    if (f === 'qty') { const old = k.qty; k.qty = t.value === '' ? 0 : Number(t.value); syncOff(k, old); const ta = kel.querySelector('textarea'); if (ta.value !== k.text) ta.value = k.text; }
+    if (f === 'qty') { const old = k.qty; k.qty = t.value === '' ? 0 : Number(t.value); syncOff(k, old); const ta = kel.querySelector('textarea'); if (ta.value !== k.text) ta.value = k.text;
+      if (k.qty > 0) { let ch = false; k.components.forEach(c => { if (c.jobQty != null) { c.perKit = Math.round(c.jobQty / k.qty * 10000) / 10000; ch = true; } }); if (ch) { autosave(); renderKits(); kel.ownerDocument.querySelector(`.kit[data-k="${kel.dataset.k}"] [data-f=qty]`).focus(); return; } } }
   } else {
     const c = k.components[+tr.dataset.c];
     if (f === 'perKit' || f === 'cost' || f === 'markup') c[f] = t.value === '' ? 0 : Number(t.value);
@@ -785,9 +863,9 @@ function drawPick() {
   box.style.left = (r.left + scrollX) + 'px'; box.style.top = (r.bottom + scrollY + 2) + 'px'; box.style.width = Math.max(r.width, 360) + 'px';
   box.hidden = false;
 }
-function showPick(input, comp) {
+function showPick(input, comp, onPick) {
   const q = input.value.trim();
-  pick = {input, comp, hits: searchProds(q), on: 0, live: null, liveMsg: ''};
+  pick = {input, comp, onPick, hits: searchProds(q), on: 0, live: null, liveMsg: ''};
   if (!q) { $('iPick').hidden = true; return; }
   drawPick();
   // also ask Factory directly, so a product missing from the last sync can still be found
@@ -821,19 +899,20 @@ async function loadLive(j) {
 function hidePick() { $('iPick').hidden = true; pick = null; clearTimeout(liveT); }
 function choose(i) {
   if (!pick || !pick.hits[i]) return;
+  if (pick.onPick) { const f = pick.onPick, row = pick.hits[i]; hidePick(); f(row); return; }
   const kel = pick.input.closest('.kit'), ki = kel && +kel.dataset.k, ci = +pick.input.closest('tr').dataset.c;
   applyRow(pick.comp, pick.hits[i]); hidePick(); autosave(); renderKits();
   const nx = document.querySelector(`.kit[data-k="${ki}"] tr[data-c="${ci}"] [data-f=perKit]`); if (nx) nx.select();
 }
 $('iPick').addEventListener('mousedown', e => { e.preventDefault(); const b = e.target.closest('button'); if (!b) return; if (b.dataset.i != null) choose(+b.dataset.i); else if (b.dataset.r != null) loadLive(+b.dataset.r); });
-$('kits').addEventListener('keydown', e => {
+document.addEventListener('keydown', e => {
   if (!pick || e.target !== pick.input || $('iPick').hidden) return;
   const bs = $('iPick').querySelectorAll('button');
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); if (!bs.length) return; pick.on = (pick.on + (e.key === 'ArrowDown' ? 1 : bs.length - 1)) % bs.length; bs.forEach((b, i) => b.classList.toggle('on', i === pick.on)); bs[pick.on].scrollIntoView({block: 'nearest'}); }
   else if (e.key === 'Enter') { e.preventDefault(); choose(pick.on); }
   else if (e.key === 'Escape') hidePick();
 });
-$('kits').addEventListener('focusout', e => { if (pick && e.target === pick.input) { const c = pick.comp; hidePick(); if (!c.productId) renderKits(); } });
+document.addEventListener('focusout', e => { if (pick && e.target === pick.input) { const c = pick.comp, cb = pick.onPick; hidePick(); if (cb) renderTake(); else if (!c.productId) renderKits(); } });
 $('kits').addEventListener('focusin', e => { if (e.target.dataset && e.target.dataset.f === 'prod') { const kel = e.target.closest('.kit'), tr = e.target.closest('tr[data-c]'); const c = J.kits[+kel.dataset.k].components[+tr.dataset.c]; if (!c.productId) showPick(e.target, c); } });
 
 // ---------- update prices in this job from the synced catalogue and users ----------
@@ -891,9 +970,168 @@ $('iLaser').onclick = () => {
     (warn.length ? '\n' + warn.join('\n') : ''), L.stale || warn.length > 0 || L.none.parts.length > 0);
 };
 
+// ---------- Bluebeam takeoff ----------
+// Subject -> Factory product, remembered on this computer: {"shs 50x50x3|m": {productId, productRowId, name, detail, cost, markup, fixed, stock, exact}}
+let BBMAP = load('cwf-kit-bbmap', {});
+const UNITS = {m: ['m', 'm lengths', 'length'], m2: ['m²', 'm² sheets', 'sheet'], ea: ['', '', 'each']};
+const mapKey = S => S.subject.toLowerCase() + '|' + S.unit;
+function autoMap(S) {
+  if (BBMAP[mapKey(S)]) return Object.assign({}, BBMAP[mapKey(S)], {how: 'saved'});
+  const hits = K.matchSubject(S.subject, PRODS.filter(p => !p.noRows || S.unit === 'ea'));
+  if (hits.length !== 1) return {how: hits.length ? 'several' : 'none', several: hits.length};
+  const r = hits[0];
+  return {productId: r.productId, productRowId: r.productRowId, name: r.name, detail: r.detail, cost: r.cost, markup: r.markup, fixed: !!r.fixed, stock: K.stockOf(r, S.unit), exact: false, how: 'auto'};
+}
+const f2 = n => (+n).toLocaleString('en-AU', {maximumFractionDigits: 2});
+function renderTake() {
+  const T = J.takeoff;
+  if (!T || !T.subjects.length) { $('iTake').innerHTML = ''; return; }
+  const rows = T.subjects.map((S, i) => {
+    const M = S.map || {}, U = UNITS[S.unit], linked = !!M.productId;
+    const sh = linked && (S.unit === 'ea' || M.stock > 0) ? K.shareStock(S, M.stock, M.exact) : null;
+    const buys = !linked ? 'Pick a product' : S.unit === 'ea' ? f2(S.total) + ' each' : !(M.stock > 0) ? 'Enter the ' + U[2] + ' size' : f2(sh.buy) + ' × ' + f2(M.stock) + ' ' + U[1];
+    return `<tr data-s="${i}" class="${linked && sh ? '' : 'miss'}"><td><b>${esc(S.subject)}</b><small>${esc(Object.keys(S.items).join(', '))}</small></td>
+      <td class="num">${f2(S.total)} ${U[0] || 'each'}</td>
+      <td class="nm"><input data-t="prod" autocomplete="off" value="${esc(linked ? M.name + (M.detail ? ' · ' + M.detail : '') : '')}" placeholder="${M.how === 'several' ? M.several + ' products match: pick one' : 'Search the catalogue'}">${M.how === 'auto' ? '<small>Matched by name: check it</small>' : M.how === 'saved' ? '<small>Saved match</small>' : ''}</td>
+      <td>${S.unit === 'ea' ? '' : `<input class="w-s" data-t="stock" type="number" step="any" min="0" value="${M.stock || ''}" placeholder="${S.unit === 'm' ? 'm' : 'm²'}" title="${S.unit === 'm' ? 'Metres per length' : 'm² per sheet'}">`}</td>
+      <td>${S.unit === 'ea' ? '' : `<select data-t="exact"><option value="">Full ${U[2]}s</option><option value="1"${M.exact ? ' selected' : ''}>Exact (stocked)</option></select>`}</td>
+      <td class="num">${buys}</td></tr>`;
+  }).join('');
+  $('iTake').innerHTML = `<div class="tk"><h3>Bluebeam takeoff${T.file ? ': ' + esc(T.file) : ''}</h3>
+    <p class="mut" style="font-size:13px;margin:0">Steel is totalled for the whole job, rounded up to full ${'lengths'} (or sheets), then shared across the kits in proportion to their metres. Matches are remembered for next time.</p>
+    <div class="scroll"><table class="ct"><thead><tr><th>Subject and items</th><th class="num">Takeoff</th><th>Factory product</th><th>Stock size</th><th>Charge</th><th class="num">Buys</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <div class="kacts"><button class="pri" id="iBBApply">Add takeoff to kits</button><button id="iBBClear">Clear takeoff</button></div></div>`;
+}
+function setMap(S, M) { S.map = M; if (M && M.productId) { const k = mapKey(S); BBMAP[k] = Object.assign({}, M); delete BBMAP[k].how; store('cwf-kit-bbmap', BBMAP); } autosave(); }
+$('iTake').addEventListener('input', e => {
+  const t = e.target, tr = t.closest('tr[data-s]'); if (!tr) return;
+  const S = J.takeoff.subjects[+tr.dataset.s];
+  if (t.dataset.t === 'prod') { if (S.map && S.map.productId) S.map = {how: 'none', stock: S.map.stock, exact: S.map.exact}; showPick(t, {}, r => { setMap(S, {productId: r.productId, productRowId: r.productRowId, name: r.name, detail: r.detail, cost: r.cost, markup: r.markup, fixed: !!r.fixed, stock: (S.map && S.map.stock) || K.stockOf(r, S.unit), exact: !!(S.map && S.map.exact), how: 'saved'}); renderTake(); }); }
+});
+$('iTake').addEventListener('change', e => {
+  const t = e.target, tr = t.closest('tr[data-s]'); if (!tr) return;
+  const S = J.takeoff.subjects[+tr.dataset.s]; S.map = S.map || {how: 'none'};
+  if (t.dataset.t === 'stock') { S.map.stock = Number(t.value) || null; setMap(S, S.map); renderTake(); }
+  if (t.dataset.t === 'exact') { S.map.exact = !!t.value; setMap(S, S.map); renderTake(); }
+});
+$('iTake').addEventListener('focusin', e => { if (e.target.dataset && e.target.dataset.t === 'prod' && e.target.value) { const S = J.takeoff.subjects[+e.target.closest('tr').dataset.s]; if (!(S.map && S.map.productId)) showPick(e.target, {}, r => { setMap(S, {productId: r.productId, productRowId: r.productRowId, name: r.name, detail: r.detail, cost: r.cost, markup: r.markup, fixed: !!r.fixed, stock: K.stockOf(r, S.unit), exact: false, how: 'saved'}); renderTake(); }); } });
+$('iTake').addEventListener('click', e => {
+  if (e.target.id === 'iBBClear') { if (confirm('Clear the takeoff? Lines already added to kits stay until you remove them.')) { J.takeoff = null; autosave(); renderTake(); } }
+  if (e.target.id === 'iBBApply') applyTakeoff();
+});
+$('iBB').onclick = () => $('iBBFile').click();
+$('iBBFile').onchange = e => {
+  const f = e.target.files[0]; if (!f) return;
+  f.text().then(t => {
+    const rows = K.parseCSV(t);
+    if (!rows.length || !('Subject' in rows[0]) || !('Measurement' in rows[0])) { msg('That CSV has no Subject and Measurement columns. Export it from the Markups List with Summary > CSV.', true); return; }
+    if (!('Item' in rows[0])) msg('The CSV has no Item column, so everything goes in one kit. Add the Item column in Manage Columns.', true);
+    const T = K.takeoff(rows);
+    T.subjects.forEach(S => { S.map = autoMap(S); });
+    J.takeoff = {file: f.name, at: new Date().toISOString(), subjects: T.subjects};
+    autosave(); renderTake();
+    const miss = T.subjects.filter(S => !S.map.productId).length;
+    msg('Read ' + rows.length + ' markups: ' + T.subjects.length + ' subjects across ' + new Set(T.subjects.flatMap(S => Object.keys(S.items))).size + ' items.' + (miss ? ' ' + miss + ' subject(s) need a Factory product picked.' : '') + ' Check the takeoff table, then press "Add takeoff to kits".' + (T.warn.length ? '\n' + T.warn.join('\n') : ''), T.warn.length > 0);
+  });
+  e.target.value = '';
+};
+function applyTakeoff() {
+  const T = J.takeoff; if (!T) return;
+  const items = {};
+  T.subjects.forEach(S => Object.keys(S.items).forEach(it => { items[it] = Math.max(items[it] || 0, S.items[it].maxOff); }));
+  const kitOf = {}, made = [];
+  Object.keys(items).sort((a, b) => a.localeCompare(b, undefined, {numeric: true})).forEach(it => {
+    let k = J.kits.find(k => (k.item || '').trim().toLowerCase() === it.toLowerCase());
+    if (!k) { k = Object.assign(newKit(), {item: it, text: it + ':\n' + items[it] + ' off', qty: items[it]}); J.kits.push(k); made.push(it); }
+    kitOf[it] = k;
+  });
+  J.kits.forEach(k => { k.components = k.components.filter(c => c.from !== 'bluebeam'); });
+  const out = [], warn = [];
+  T.subjects.forEach(S => {
+    const M = S.map || {}, linked = !!M.productId;
+    const stockOK = S.unit === 'ea' || M.stock > 0;
+    const sh = linked && stockOK ? K.shareStock(S, M.stock, M.exact) : null;
+    if (!linked) warn.push(S.subject + ': no Factory product picked, added as a one-off line at $0.');
+    else if (!stockOK) warn.push(S.subject + ': no ' + UNITS[S.unit][2] + ' size, so it was charged per ' + (S.unit === 'm' ? 'metre' : 'm²') + '.');
+    Object.keys(S.items).forEach(it => {
+      const k = kitOf[it], q = sh ? sh.byItem[it] : S.items[it].qty;
+      const c = linked ? {kind: 'catalogue', name: M.name, detail: M.detail, productId: M.productId, productRowId: M.productRowId, cost: M.cost, markup: M.markup} : {kind: 'oneoff', name: S.subject, cost: 0, markup: CFG.mkMat};
+      if (M.fixed) c.markupFixed = true;
+      if (S.unit === 'm' && M.stock) c.lengthM = M.stock;
+      Object.assign(c, {perKit: k.qty > 0 ? Math.round(q / k.qty * 10000) / 10000 : q, jobQty: Math.round(q * 10000) / 10000, takeoff: S.subject, from: 'bluebeam'});
+      k.components.push(c);
+    });
+    if (sh && S.unit !== 'ea') out.push(S.subject + ': ' + f2(S.total) + ' ' + UNITS[S.unit][0] + ' → ' + f2(sh.buy) + ' ' + UNITS[S.unit][2] + (sh.buy === 1 ? '' : 's') + ' (' + Object.keys(sh.byItem).map(it => it + ' ' + f2(sh.byItem[it])).join(', ') + ')');
+  });
+  J.kits.forEach(k => { if (k.components.some(c => c.from === 'bluebeam' && /sheet|plate/i.test(c.name + ' ' + (c.detail || '') + ' ' + c.takeoff)) && k.components.some(c => c.from === 'nest')) warn.push((k.item || K.firstLine(k.text)) + ' has sheet from the takeoff and laser parts from the nest: check the sheet is not charged twice.'); });
+  autosave(); renderKits();
+  msg('Added the takeoff to ' + Object.keys(kitOf).length + ' kit(s)' + (made.length ? ', new kits: ' + made.join(', ') + ' (check their qty and text)' : '') + '.' + (out.length ? '\n' + out.join('\n') : '') + (warn.length ? '\n' + warn.join('\n') : ''), warn.length > 0);
+}
+
+// ---------- Bluebeam tool set from the catalogue ----------
+// Tools are copies of the sample tools dan exported from Revu (polylength, area, count),
+// with the Subject set to the catalogue row's description so a takeoff matches it exactly.
+const BTX = JSON.parse($('btxTpl').textContent);
+const COLOURS = [[/\bshs\b/i, '#1f5fd6'], [/\brhs\b/i, '#13a07a'], [/\bchs\b|pipe|tube/i, '#2a9bd1'], [/\bea\b|\bua\b|angle/i, '#e8772e'], [/flat|\bfl\b/i, '#c99700'], [/pfc|channel|\btfc\b/i, '#7a4fd6'], [/\bub\b|\buc\b|beam|column|\bwb\b/i, '#8a5a44'], [/sheet|plate|\bpl\b|mesh/i, '#6b7280']];
+const colourOf = t => (COLOURS.find(([re]) => re.test(t)) || [0, '#d92d20'])[1];
+const toolKind = r => r.lengthM ? 'Polylength' : K.stockOf(r, 'm2') ? 'Area' : 'Count';
+const subjOf = r => (r.detail || r.name).trim();
+function families() {
+  const f = {};
+  PRODS.filter(p => !p.noRows).forEach(p => { (f[p.name] = f[p.name] || []).push(p); });
+  return f;
+}
+function renderBtx() {
+  const f = families(), names = Object.keys(f).sort();
+  const lens = PRODS.filter(p => !p.noRows && p.lengthM).length;
+  $('iBtxFam').innerHTML = names.length ? (lens ? `<option value="*len">All steel sold in lengths (${lens} tools)</option>` : '') + names.map(n => `<option value="${esc(n)}">${esc(n)} (${f[n].length})</option>`).join('') : '<option value="">Sync the catalogue first</option>';
+}
+async function zhex(str) {
+  const bytes = new Uint8Array([...str].map(ch => { const c = ch.charCodeAt(0); return c < 256 ? c : 63; }));
+  const buf = await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate'))).arrayBuffer();
+  return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+const pdfStr = t => String(t).replace(/[\\()]/g, '\\$&');
+const rid = () => Array.from({length: 16}, () => String.fromCharCode(65 + Math.floor(Math.random() * 26))).join('');
+async function makeBtx(title, rows) {
+  const items = [];
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i], kind = toolKind(r), T = BTX[kind], hex = colourOf(r.name + ' ' + r.detail);
+    const rgb = [1, 3, 5].map(j => +(parseInt(hex.substr(j, 2), 16) / 255).toFixed(4)).join(' ');
+    const id = rid();
+    const fill = t => t.split('{{SUBJ}}').join(pdfStr(subjOf(r))).split('{{COLS}}').join('()'.repeat(11)).split('{{ID}}').join(id).split('{{HEX}}').join(hex.toUpperCase()).split('{{RGB}}').join(rgb);
+    let data = fill(T.data);
+    const m = data.match(/\nstream\n([\s\S]*)\nendstream/); if (m) data = data.replace(/\/Length \d+/, '/Length ' + m[1].length);
+    items.push(`  <ToolChestItem Version="1">
+    <Resources>
+      <ID>${await zhex(id)}</ID>
+      <Data>${await zhex(data)}</Data>
+    </Resources>
+    <Name>CopyItem</Name>
+    <Type>Bluebeam.PDF.Annotations.AnnotationMeasure${kind}</Type>
+    <Raw>${await zhex(fill(T.raw))}</Raw>
+    <X>${T.x}</X>
+    <Y>${T.y}</Y>
+    <Index>${i}</Index>
+    <Mode>drawing</Mode>
+  </ToolChestItem>`);
+  }
+  return '\uFEFF<?xml version="1.0" encoding="utf-8"?>\r\n<BluebeamRevuToolSet Version="1">\r\n  <Title>' + await zhex(title) + '</Title>\r\n' + items.join('\r\n') + '\r\n</BluebeamRevuToolSet>';
+}
+$('iBtx').onclick = async () => {
+  const v = $('iBtxFam').value; if (!v) { setMsg('Sync the catalogue first.', true); return; }
+  const rows = (v === '*len' ? PRODS.filter(p => !p.noRows && p.lengthM) : families()[v] || []).slice().sort((a, b) => a.name.localeCompare(b.name) || a.detail.localeCompare(b.detail, undefined, {numeric: true}));
+  if (typeof CompressionStream === 'undefined') { setMsg('This browser cannot make the file. Use a current Chrome or Edge.', true); return; }
+  const title = 'CWF ' + (v === '*len' ? 'Steel' : v);
+  const xml = await makeBtx(title, rows);
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([xml], {type: 'application/xml'})); a.download = title.replace(/[^\w .-]+/g, '') + '.btx'; document.body.appendChild(a); a.click(); a.remove();
+  const n = {Polylength: 0, Area: 0, Count: 0}; rows.forEach(r => n[toolKind(r)]++);
+  setMsg('Made ' + title + '.btx with ' + rows.length + ' tools (' + n.Polylength + ' polylength, ' + n.Area + ' area, ' + n.Count + ' count). In Revu: Tool Chest > Manage Tool Sets > Import.');
+};
+
 // ---------- save / open ----------
 function cleanJob() {
-  return {type: 'cwf-kit-job', v: 1, job: J.job || '', customer: J.customer, factoryQuote: J.factoryQuote,
+  return {type: 'cwf-kit-job', v: 1, job: J.job || '', customer: J.customer, factoryQuote: J.factoryQuote, takeoff: J.takeoff || null,
     kits: J.kits.map(k => ({id: k.id, item: k.item, text: k.text, qty: k.qty, components: k.components.map(c => { const o = Object.assign({}, c); delete o.src; return o; })}))};
 }
 async function saveText(filename, data) {
@@ -913,12 +1151,12 @@ $('iOpenFile').onchange = e => {
       if (!Array.isArray(d.kits)) throw 0;
       J = Object.assign(blankJob(), d, {kits: d.kits.map(k => Object.assign(newKit(), k, {id: k.id || uid(), components: (k.components || []).map(c => Object.assign({from: 'manual'}, c, c.kind === 'labour' && c.perKit == null && c.hoursPerKit != null ? {perKit: c.hoursPerKit} : {}))}))});
       if (typeof J.customer === 'string') J.customer = null;
-      autosave(); renderKits(); msg('Opened ' + f.name);
+      autosave(); renderKits(); renderTake(); msg('Opened ' + f.name);
     } catch (err) { msg('That file is not a saved kit job.', true); }
   });
   e.target.value = '';
 };
-$('iNew').onclick = () => { if (J.kits.length && !confirm('Start a new job? Save this one first if you need it.')) return; J = blankJob(); autosave(); renderKits(); msg(''); };
+$('iNew').onclick = () => { if (J.kits.length && !confirm('Start a new job? Save this one first if you need it.')) return; J = blankJob(); autosave(); renderKits(); renderTake(); msg(''); };
 
 // ---------- copy kits from a Factory quote ----------
 async function findQuote(n) {
@@ -986,7 +1224,7 @@ $('iSend').onclick = async () => {
 };
 
 // ---------- start ----------
-renderUsers(); renderProds(); renderKits();
+renderUsers(); renderProds(); renderKits(); renderTake();
 showTab(load('cwf-tab', 'nest'));
 }
 </script>
