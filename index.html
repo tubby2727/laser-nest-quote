@@ -405,6 +405,7 @@ function KIT_CORE() {
       const q = val * u[1] * off;
       const I = S.items[item] = S.items[item] || {qty: 0, maxOff: 0};
       I.qty += q; I.maxOff = Math.max(I.maxOff, off); S.total += q; S.marks++;
+      if (u[0] === 'm2') { const L = UNIT[(r['Length Unit'] || '').trim().toLowerCase()]; if (L && L[0] === 'm') { const pm = numOf(r.Length) * L[1] * off; I.perim = (I.perim || 0) + pm; S.perim = (S.perim || 0) + pm; } I.n = (I.n || 0) + off; }
     });
     return {subjects: Object.values(subs).sort((a, b) => a.subject.localeCompare(b.subject)), warn};
   }
@@ -437,7 +438,26 @@ function KIT_CORE() {
     return {buy, units, byItem: out};
   }
 
-  return {line, kitPrice, jobPrice, unitMicros, num, laserComponents, parseCSV, takeoff, tokens, matchSubject, stockOf, shareStock, factoryLine, factoryQuote, fromFactory, compare, firstLine, DISPLAY_ALL, HIDE_ON_QUOTE};
+  // Weight and coated surface of a section from its name: per metre for lengths, per m² for sheet/plate.
+  // Hollow sections use square corners (a few % heavier than the tables); UB/UC take kg/m from the name.
+  const PFC = {75: 5.92, 100: 8.33, 125: 11.9, 150: 17.7, 180: 20.9, 200: 22.9, 230: 25.1, 250: 35.5, 300: 40.1, 380: 55.2};
+  function sectionProps(text) {
+    const t = String(text || '').toLowerCase().replace(/×/g, 'x').replace(/(\d)\s*x\s*(?=\d)/g, '$1x');
+    const rho = /(^|[^a-z])(al|alu|alum\w*)([^a-z]|$)/.test(t) ? 2.71 : /(^|[^a-z])(ss|stainless|316|304)([^a-z]|$)/.test(t) ? 7.93 : 7.85;
+    const d = (t.match(/\d+(?:\.\d+)?(?:x\d+(?:\.\d+)?)+/) || [''])[0].split('x').map(Number).filter(n => n > 0);
+    const kg = a => Math.round(a * rho / 1000 * 1000) / 1000, r3 = n => Math.round(n * 1000) / 1000;
+    if (/sheet|plate|(^|[^a-z])pl([^a-z]|$)|mesh|coil/.test(t)) { const th = d[0] || num((t.match(/(\d+(?:\.\d+)?)\s*mm/) || [])[1]); return th ? {per: 'm2', kg: r3(th * rho), m2: 2} : null; }
+    let m = t.match(/(\d+)\s*(ub|uc|wb|wc)\s*(\d+(?:\.\d+)?)/); if (m) return {per: 'm', kg: +m[3], m2: null};
+    m = t.match(/(\d+)\s*pfc|pfc\s*-?\s*(\d+)/); if (m) return PFC[+(m[1] || m[2])] ? {per: 'm', kg: PFC[+(m[1] || m[2])], m2: null} : null;
+    if (/(^|[^a-z])(shs|rhs)([^a-z]|$)/.test(t) && d.length >= 3) { const [a, b, w] = d; return {per: 'm', kg: kg(2 * w * (a + b - 2 * w)), m2: r3(2 * (a + b) / 1000)}; }
+    if (/(^|[^a-z])(chs|pipe|tube)([^a-z]|$)/.test(t) && d.length >= 2) { const [D, w] = d; return {per: 'm', kg: kg(Math.PI * w * (D - w)), m2: r3(Math.PI * D / 1000)}; }
+    if (/(^|[^a-z])(ea|ua|angle)([^a-z]|$)/.test(t) && d.length >= 3) { const [a, b, w] = d; return {per: 'm', kg: kg(w * (a + b - w)), m2: r3(2 * (a + b) / 1000)}; }
+    if (/(^|[^a-z])(fb|fl|flat)/.test(t) && d.length >= 2) { const [b, w] = d; return {per: 'm', kg: kg(b * w), m2: r3(2 * (b + w) / 1000)}; }
+    if (/(^|[^a-z])(rb|rod|round)([^a-z]|$)/.test(t) && d.length >= 1) { const D = d[0]; return {per: 'm', kg: kg(Math.PI * D * D / 4), m2: r3(Math.PI * D / 1000)}; }
+    return null;
+  }
+
+  return {sectionProps, line, kitPrice, jobPrice, unitMicros, num, laserComponents, parseCSV, takeoff, tokens, matchSubject, stockOf, shareStock, factoryLine, factoryQuote, fromFactory, compare, firstLine, DISPLAY_ALL, HIDE_ON_QUOTE};
 }
 if (typeof module !== 'undefined') module.exports = KIT_CORE;
 </script>
@@ -516,7 +536,8 @@ body:not(.v-items) #items{display:none}
     <span class="mut" style="margin-left:8px">Copy kits from Factory quote #</span><input id="iCopyNo" style="width:90px" placeholder="287"><button id="iCopy">Copy</button>
     <button id="iRefresh">Update prices from Factory</button>
     <button id="iLaser">Update laser lines from the nest</button>
-    <button id="iBB">Import Bluebeam CSV</button><input id="iBBFile" type="file" accept=".csv" hidden>
+    <button id="iBB">Import Bluebeam CSV</button>
+    <button id="iFin">Update galv, powder and delivery</button><input id="iBBFile" type="file" accept=".csv" hidden>
     <span id="iFq"></span>
   </div>
   <div id="iTake"></div>
@@ -534,6 +555,11 @@ body:not(.v-items) #items{display:none}
       <label>Materials markup %<input id="iMkMat" type="number" step="any"></label>
       <label>Labour cost $/h<input id="iLabCost" type="number" step="any"></label>
       <label>Labour markup %<input id="iMkLab" type="number" step="any"></label>
+      <label>Galv cost $/kg (GB Galv)<input id="iGalvKg" type="number" step="any"></label>
+      <label>Galv minimum $ per job<input id="iGalvMin" type="number" step="any"></label>
+      <label>Powder coat cost $/m²<input id="iPowM2" type="number" step="any"></label>
+      <label>Delivery cost $ per job<input id="iDeliv" type="number" step="any"></label>
+      <label>Laser estimate sheet use %<input id="iLaserUse" type="number" step="any" min="10" max="100"></label>
     </div>
     <p class="mut" style="font-size:13px;margin-top:-6px">The passcode is kept only until this tab closes. The relay address and defaults are kept on this computer.</p>
     <div class="irow"><button id="iCheck">Check connection</button><button id="iSync">Sync catalogue and labour from Factory</button></div>
@@ -571,7 +597,7 @@ function showTab(v) {
 tabs.forEach(b => b.onclick = () => showTab(b.dataset.v));
 
 // ---------- settings ----------
-const DEF = {relay: '', test: true, mkMat: 35, labCost: 55, mkLab: 105};
+const DEF = {relay: '', test: true, mkMat: 35, labCost: 55, mkLab: 105, galvKg: 0, galvMin: 0, powderM2: 0, deliv: 0, laserUse: 75};
 const CFG = Object.assign({}, DEF, load('cwf-kit-cfg', {}));
 const FALLBACK_USERS = [{id: 'user_268da4ymjsg008000000000403', name: 'Laser Cutting'}, {id: 'user_268da4ymjsg008000000000405', name: 'Workshop Labour'}];
 let USERS = load('cwf-kit-users', FALLBACK_USERS);
@@ -581,12 +607,12 @@ let PRODS = load('cwf-kit-products', []);
 let CAT_AT = load('cwf-kit-cat-at', null);
 let CAT_INFO = load('cwf-kit-cat-info', null);
 function saveCfg() { store('cwf-kit-cfg', CFG); }
-$('iRelay').value = CFG.relay; $('iTest').checked = CFG.test; $('iMkMat').value = CFG.mkMat; $('iLabCost').value = CFG.labCost; $('iMkLab').value = CFG.mkLab;
+$('iRelay').value = CFG.relay; $('iTest').checked = CFG.test; $('iMkMat').value = CFG.mkMat; $('iLabCost').value = CFG.labCost; $('iMkLab').value = CFG.mkLab; $('iGalvKg').value = CFG.galvKg || ''; $('iGalvMin').value = CFG.galvMin || ''; $('iPowM2').value = CFG.powderM2 || ''; $('iDeliv').value = CFG.deliv || ''; $('iLaserUse').value = CFG.laserUse;
 try { $('iPass').value = sessionStorage.getItem('cwf-relay-pc') || ''; } catch (e) {}
 $('iRelay').onchange = () => { CFG.relay = $('iRelay').value.trim().replace(/\/+$/, '').replace(/\/api$/, ''); $('iRelay').value = CFG.relay; saveCfg(); };
 $('iPass').onchange = () => { try { sessionStorage.setItem('cwf-relay-pc', $('iPass').value); } catch (e) {} };
 $('iTest').onchange = () => { CFG.test = $('iTest').checked; saveCfg(); };
-[['iMkMat', 'mkMat'], ['iLabCost', 'labCost'], ['iMkLab', 'mkLab']].forEach(([id, k]) => $(id).onchange = () => { CFG[k] = Number($(id).value) || 0; saveCfg(); });
+[['iMkMat', 'mkMat'], ['iLabCost', 'labCost'], ['iMkLab', 'mkLab'], ['iGalvKg', 'galvKg'], ['iGalvMin', 'galvMin'], ['iPowM2', 'powderM2'], ['iDeliv', 'deliv'], ['iLaserUse', 'laserUse']].forEach(([id, k]) => $(id).onchange = () => { CFG[k] = Number($(id).value) || 0; saveCfg(); });
 
 const rate = u => u.cost > 0 && u.charge > 0 ? {cost: u.cost, markup: Math.round((u.charge / u.cost - 1) * 1e6) / 1e4} : null;
 const dollars = m => m && m.amountMicros != null ? Number(m.amountMicros) / 1e6 : 0;
@@ -771,6 +797,7 @@ function renderKits() {
       <label>Item<input data-f="item" value="${esc(k.item)}" placeholder="e.g. D1 Partition door"></label>
       <label>Text on the quote (what the customer sees)<textarea data-f="text" placeholder="Partition door:&#10;62 off&#10;40x40x5 angle to perimeter">${esc(k.text)}</textarea></label>
       <div><label>Kit qty<input class="kq" data-f="qty" type="number" step="any" min="0" value="${esc(k.qty)}"></label>
+        <label style="margin-top:6px">Finish<select data-f="finish">${[['', 'None / as supplied'], ['galv', 'Hot dip galv'], ['powder', 'Powder coat'], ['galv+powder', 'Galv + powder']].map(([v, l]) => `<option value="${v}"${(k.finish || '') === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
         <div class="kit-p" style="margin-top:8px"><b data-o="ktotal"></b><span data-o="kunit"></span></div></div>
     </div>
     <div class="scroll"><table class="ct"><thead><tr><th>Type</th><th>Product, labour user or item</th><th>Qty per kit</th><th class="num">Total qty</th><th>Cost $</th><th>Markup %</th><th class="num">Unit</th><th class="num">Line total</th><th></th></tr></thead>
@@ -807,7 +834,7 @@ $('kits').addEventListener('input', e => {
   const t = e.target, kel = t.closest('.kit'); if (!kel) return;
   const k = J.kits[+kel.dataset.k], f = t.dataset.f, tr = t.closest('tr[data-c]');
   if (!tr) {
-    if (f === 'item' || f === 'text') k[f] = t.value;
+    if (f === 'item' || f === 'text' || f === 'finish') k[f] = t.value;
     if (f === 'qty') { const old = k.qty; k.qty = t.value === '' ? 0 : Number(t.value); syncOff(k, old); const ta = kel.querySelector('textarea'); if (ta.value !== k.text) ta.value = k.text;
       if (k.qty > 0) { let ch = false; k.components.forEach(c => { if (c.jobQty != null) { c.perKit = Math.round(c.jobQty / k.qty * 10000) / 10000; ch = true; } }); if (ch) { autosave(); renderKits(); kel.ownerDocument.querySelector(`.kit[data-k="${kel.dataset.k}"] [data-f=qty]`).focus(); return; } } }
   } else {
@@ -957,6 +984,7 @@ $('iLaser').onclick = () => {
     tagged += Math.round(X.share / 1e4) * 1e4;
     const names = X.parts.map(p => shortName(p.name) + ' ×' + p.qty).join(', ');
     const r = K.laserComponents({kitQty: k.qty, share: X.share, hours: X.secs / 3600, name: 'Laser cut parts: ' + names, user: {id: u.id, name: u.name}, labour: labourRate(u), markup: CFG.mkMat});
+    r.comps.forEach(c => { if (c.kind !== 'labour') { c.kgKit = Math.round((X.kg || 0) * 1000) / 1000; c.m2Kit = Math.round((X.m2 || 0) * 1000) / 1000; } });
     k.components = r.comps.concat(k.components);
     sent += r.total;
     r.warn.forEach(w => warn.push((k.item || K.firstLine(k.text)) + ': ' + w));
@@ -972,15 +1000,62 @@ $('iLaser').onclick = () => {
     (warn.length ? '\n' + warn.join('\n') : ''), L.stale || warn.length > 0 || L.none.parts.length > 0);
 };
 
+// ---------- galv, powder and delivery ----------
+// kg and coated m² of one kit (all off), from its steel lines and its laser parts.
+function kitFinishQty(k) {
+  let kg = 0, m2 = 0; const unknown = [];
+  k.components.forEach(c => {
+    if (c.from === 'rule' || c.kind === 'labour') return;
+    if (c.from === 'nest' || c.kgKit != null) { kg += c.kgKit || 0; m2 += c.m2Kit || 0; return; }
+    const P = K.sectionProps((c.name || '') + ' ' + (c.detail || '') + ' ' + (c.takeoff || ''));
+    const tot = (Number(c.perKit) || 0) * (Number(k.qty) || 0);
+    let q = null;
+    if (P && P.per === 'm') q = c.usedUnit === 'm' ? c.used : c.lengthM ? tot * c.lengthM : null;
+    if (P && P.per === 'm2') q = c.usedUnit === 'm2' ? c.used : (K.stockOf({detail: c.detail || c.name}, 'm2') || 0) * tot || null;
+    if (P && q != null) { kg += q * P.kg; if (P.m2 != null) m2 += q * P.m2; else unknown.push(c.name + ' (no surface area)'); }
+    else if (c.kind === 'catalogue' || c.from === 'bluebeam') unknown.push(c.name + (c.detail ? ' · ' + c.detail : ''));
+  });
+  return {kg: Math.round(kg * 100) / 100, m2: Math.round(m2 * 1000) / 1000, unknown};
+}
+$('iFin').onclick = () => {
+  const out = [], warn = [], nm = k => k.item || K.firstLine(k.text) || 'Kit';
+  J.kits.forEach(k => { k.components = k.components.filter(c => c.from !== 'rule'); });
+  const galv = J.kits.filter(k => /galv/.test(k.finish || '')), pow = J.kits.filter(k => /powder/.test(k.finish || ''));
+  if (galv.length && !(CFG.galvKg > 0)) warn.push('Set the galv cost per kg in "Factory connection and defaults".');
+  if (pow.length && !(CFG.powderM2 > 0)) warn.push('Set the powder coat cost per m² in "Factory connection and defaults".');
+  const Q = new Map(J.kits.map(k => [k, kitFinishQty(k)]));
+  const add = (k, name, total, cost) => { const per = k.qty > 0 ? Math.round(total / k.qty * 10000) / 10000 : total; k.components.push({kind: 'oneoff', name, perKit: per, jobQty: Math.round(total * 10000) / 10000, cost: Math.round(cost * 10000) / 10000, markup: CFG.mkMat, from: 'rule'}); };
+  const kgAll = galv.reduce((t, k) => t + Q.get(k).kg, 0);
+  const rate = kgAll > 0 && CFG.galvMin > 0 && kgAll * CFG.galvKg < CFG.galvMin ? CFG.galvMin / kgAll : CFG.galvKg;
+  galv.forEach(k => { const q = Q.get(k); if (q.kg > 0) add(k, 'Hot dip galvanising (GB Galv), kg' + (rate !== CFG.galvKg ? ', minimum charge shared by weight' : ''), q.kg, rate); out.push(nm(k) + ': galv ' + f2(q.kg) + ' kg'); });
+  if (rate !== CFG.galvKg) out.push('Galv for the job is ' + f2(kgAll) + ' kg, under the $' + CFG.galvMin + ' minimum, so it is charged at $' + f2(rate) + '/kg.');
+  pow.forEach(k => { const q = Q.get(k); if (q.m2 > 0) add(k, 'Powder coat, m²', q.m2, CFG.powderM2); out.push(nm(k) + ': powder ' + f2(q.m2) + ' m²'); });
+  [...new Set(galv.concat(pow))].forEach(k => { const u = Q.get(k).unknown; if (u.length) warn.push(nm(k) + ': no weight or area known for ' + [...new Set(u)].join(', ') + '. Add those by hand.'); });
+  if (CFG.deliv > 0) {
+    let d = J.kits.find(k => /^delivery$/i.test((k.item || '').trim()));
+    if (!d) { d = Object.assign(newKit(), {item: 'Delivery', text: 'Delivery', qty: 1}); J.kits.push(d); }
+    if (!d.components.length) { d.components.push({kind: 'oneoff', name: 'Delivery', perKit: 1, cost: CFG.deliv, markup: CFG.mkMat, from: 'manual'}); out.push('Delivery kit added at $' + CFG.deliv + ' cost. Change it there if this job is different.'); }
+  }
+  autosave(); renderKits();
+  msg((out.length ? out.join('\n') : 'No kits have a finish set. Pick Galv or Powder in each kit\'s Finish box.') + (warn.length ? '\n' + warn.join('\n') : ''), warn.length > 0);
+};
+
 // ---------- Bluebeam takeoff ----------
 // Subject -> Factory product, remembered on this computer: {"shs 50x50x3|m": {productId, productRowId, name, detail, cost, markup, fixed, stock, exact}}
 let BBMAP = load('cwf-kit-bbmap', {});
 const UNITS = {m: ['m', 'm lengths', 'length'], m2: ['m²', 'm² sheets', 'sheet'], ea: ['', '', 'each']};
 const mapKey = S => S.subject.toLowerCase() + '|' + S.unit;
 // Revu's own markup subjects (text, clouds, callouts, shapes) are left out of the quote unless a product is picked.
+// Laser estimate area tools: Subject "Laser - Mild steel 3mm".
+const laserEstOf = subj => { const m = String(subj).trim().match(/^laser\s*[-:–]\s*(.+?)\s+(\d+(?:\.\d+)?)\s*mm$/i); return m ? {material: m[1], thick: +m[2]} : null; };
+// Labour stamps: Subject "Labour - Workshop Labour" (or a labour user's name), hours = count x Off.
+const labourOf = subj => { const m = String(subj).trim().match(/^labou?r\s*[-:–]\s*(.+)$/i), n = (m ? m[1] : subj).trim().toLowerCase();
+  return USERS.find(u => u.name.toLowerCase() === n) || (m ? USERS.find(u => u.name.toLowerCase().indexOf(n) >= 0 || n.indexOf(u.name.toLowerCase()) >= 0) : null) || null; };
 const NOT_QUOTE = /^(callout|text box|typewriter|note|cloud\+?|rectangle|ellipse|polygon|polyline|line|arrow|pen|highlight|sticky note|stamp|image|snapshot|architect|approved|draft|revised|void|hatch|dimension|leader)$/i;
 function autoMap(S) {
   if (BBMAP[mapKey(S)]) return Object.assign({}, BBMAP[mapKey(S)], {how: 'saved'});
+  const le = laserEstOf(S.subject); if (le && S.unit === 'm2') return Object.assign({how: 'auto', laserEst: true}, le);
+  const lab = labourOf(S.subject); if (lab && S.unit === 'ea') return {how: 'auto', labour: true, userId: lab.id, name: lab.name};
   if (NOT_QUOTE.test(S.subject.trim())) return {how: 'none', skip: true};
   const lc = S.subject.trim().toLowerCase(), tool = PRODS.filter(p => !p.noRows && toolSubj(p).toLowerCase() === lc);
   const hits = tool.length === 1 ? tool : K.matchSubject(S.subject, PRODS.filter(p => !p.noRows || S.unit === 'ea'));
@@ -993,14 +1068,14 @@ function renderTake() {
   const T = J.takeoff;
   if (!T || !T.subjects.length) { $('iTake').innerHTML = ''; return; }
   const rows = T.subjects.map((S, i) => {
-    const M = S.map || {}, U = UNITS[S.unit], linked = !!M.productId;
+    const M = S.map || {}, U = UNITS[S.unit], linked = !!M.productId || !!M.labour || !!M.laserEst;
     const sh = linked && (S.unit === 'ea' || M.stock > 0) ? K.shareStock(S, M.stock, M.exact) : null;
-    const buys = M.skip ? 'Left out' : !linked ? 'Pick a product' : S.unit === 'ea' ? f2(S.total) + ' each' : !(M.stock > 0) ? 'Enter the ' + U[2] + ' size' : f2(sh.buy) + ' × ' + f2(M.stock) + ' ' + U[1];
-    return `<tr data-s="${i}" class="${M.skip ? 'skip' : linked && sh ? '' : 'miss'}"><td><b>${esc(S.subject)}</b><small>${esc(Object.keys(S.items).join(', '))}</small></td>
+    const buys = M.skip ? 'Left out' : M.labour ? f2(S.total) + ' h' : M.laserEst ? f2(S.total) + ' m², ' + f2(S.perim || 0) + ' m cut' : !linked ? 'Pick a product' : S.unit === 'ea' ? f2(S.total) + ' each' : !(M.stock > 0) ? 'Enter the ' + U[2] + ' size' : f2(sh.buy) + ' × ' + f2(M.stock) + ' ' + U[1];
+    return `<tr data-s="${i}" class="${M.skip ? 'skip' : M.laserEst || (linked && sh) ? '' : 'miss'}"><td><b>${esc(S.subject)}</b><small>${esc(Object.keys(S.items).join(', '))}</small></td>
       <td class="num">${f2(S.total)} ${U[0] || 'each'}</td>
-      <td class="nm"><input data-t="prod" autocomplete="off" value="${esc(linked ? M.name + (M.detail ? ' · ' + M.detail : '') : '')}" placeholder="${M.how === 'several' ? M.several + ' products match: pick one' : 'Search the catalogue'}">${M.how === 'auto' ? '<small>Matched by name: check it</small>' : M.how === 'saved' && linked ? '<small>Saved match</small>' : ''}</td>
-      <td>${S.unit === 'ea' ? '' : `<input class="w-s" data-t="stock" type="number" step="any" min="0" value="${M.stock || ''}" placeholder="${S.unit === 'm' ? 'm' : 'm²'}" title="${S.unit === 'm' ? 'Metres per length' : 'm² per sheet'}">`}</td>
-      <td><select data-t="exact">${S.unit === 'ea' ? '<option value="">Include</option>' : `<option value="">Full ${U[2]}s</option><option value="1"${M.exact && !M.skip ? ' selected' : ''}>Exact (stocked)</option>`}<option value="skip"${M.skip ? ' selected' : ''}>Leave out</option></select></td>
+      <td class="nm">${M.laserEst ? `<b>Laser estimate: ${esc(M.material)} ${M.thick} mm</b><small>Material from the area, cutting from the perimeter</small>` : M.labour ? `<b>Labour: ${esc(M.name)}</b><small>Hours = stamps × Off</small>` : `<input data-t="prod" autocomplete="off" value="${esc(linked ? M.name + (M.detail ? ' · ' + M.detail : '') : '')}" placeholder="${M.how === 'several' ? M.several + ' products match: pick one' : 'Search the catalogue'}">${M.how === 'auto' ? '<small>Matched by name: check it</small>' : M.how === 'saved' && linked ? '<small>Saved match</small>' : ''}`}</td>
+      <td>${S.unit === 'ea' || M.laserEst ? '' : `<input class="w-s" data-t="stock" type="number" step="any" min="0" value="${M.stock || ''}" placeholder="${S.unit === 'm' ? 'm' : 'm²'}" title="${S.unit === 'm' ? 'Metres per length' : 'm² per sheet'}">`}</td>
+      <td><select data-t="exact">${S.unit === 'ea' || M.laserEst ? '<option value="">Include</option>' : `<option value="">Full ${U[2]}s</option><option value="1"${M.exact && !M.skip ? ' selected' : ''}>Exact (stocked)</option>`}<option value="skip"${M.skip ? ' selected' : ''}>Leave out</option></select></td>
       <td class="num">${buys}</td></tr>`;
   }).join('');
   $('iTake').innerHTML = `<div class="tk"><h3>Bluebeam takeoff${T.file ? ': ' + esc(T.file) : ''}</h3>
@@ -1051,11 +1126,24 @@ $('iBBFile').onchange = e => {
   });
   e.target.value = '';
 };
+function laserEstLines(S, M, kitOf, out, warn) {
+  const N = window.cwfNest, u = USERS.find(u => /laser/i.test(u.name)) || FALLBACK_USERS[0];
+  if (!N || !N.estimate(M.material, M.thick, 1, 1, 1)) { warn.push(S.subject + ': no laser material called "' + M.material + '" on the Laser nest tab, so it was left out.'); return; }
+  const use = Math.min(100, Math.max(10, CFG.laserUse || 75)) / 100;
+  Object.keys(S.items).forEach(it => {
+    const k = kitOf[it], I = S.items[it], E = N.estimate(M.material, M.thick, I.qty, I.perim || 0, I.n || 1);
+    const per = v => k.qty > 0 ? Math.round(v / k.qty * 10000) / 10000 : v, hrsAll = E.secs / 3600, mat = E.matCost / use;
+    if (!I.perim) warn.push(S.subject + ' (' + it + '): no perimeter in the CSV, so cutting time is missing. Add the Length column to the export.');
+    k.components.push(Object.assign({kind: 'labour', name: u.name, userId: u.id, perKit: per(hrsAll), jobQty: Math.round(hrsAll * 10000) / 10000}, labourRate(u), {takeoff: S.subject, from: 'bluebeam'}));
+    k.components.push({kind: 'oneoff', name: 'Laser cut parts estimate: ' + E.material + ' ' + M.thick + ' mm, m²', perKit: per(I.qty), jobQty: Math.round(I.qty * 10000) / 10000, cost: I.qty > 0 ? Math.round(mat / I.qty * 10000) / 10000 : 0, markup: CFG.mkMat, kgKit: Math.round(E.kg * 1000) / 1000, m2Kit: Math.round(I.qty * 2 * 1000) / 1000, takeoff: S.subject, from: 'bluebeam'});
+    out.push(S.subject + ' (' + it + '): ' + f2(I.qty) + ' m², ' + f2(I.perim || 0) + ' m cut, ' + f2(hrsAll * 60) + ' min on the laser, material $' + f2(mat) + ' at ' + Math.round(use * 100) + '% sheet use');
+  });
+}
 function applyTakeoff() {
   const T = J.takeoff; if (!T) return;
   const items = {};
   const use = T.subjects.filter(S => !(S.map && S.map.skip));
-  use.forEach(S => Object.keys(S.items).forEach(it => { items[it] = Math.max(items[it] || 0, S.items[it].maxOff); }));
+  use.forEach(S => Object.keys(S.items).forEach(it => { items[it] = Math.max(items[it] || 0, S.map && S.map.labour ? 1 : S.items[it].maxOff); }));
   const kitOf = {}, made = [];
   Object.keys(items).sort((a, b) => a.localeCompare(b, undefined, {numeric: true})).forEach(it => {
     let k = J.kits.find(k => (k.item || '').trim().toLowerCase() === it.toLowerCase());
@@ -1065,17 +1153,20 @@ function applyTakeoff() {
   J.kits.forEach(k => { k.components = k.components.filter(c => c.from !== 'bluebeam'); });
   const out = [], warn = [];
   use.forEach(S => {
-    const M = S.map || {}, linked = !!M.productId;
+    const M = S.map || {}, linked = !!M.productId || !!M.labour;
+    if (M.laserEst) { laserEstLines(S, M, kitOf, out, warn); return; }
     const stockOK = S.unit === 'ea' || M.stock > 0;
     const sh = linked && stockOK ? K.shareStock(S, M.stock, M.exact) : null;
     if (!linked) warn.push(S.subject + ': no Factory product picked, added as a one-off line at $0.');
     else if (!stockOK) warn.push(S.subject + ': no ' + UNITS[S.unit][2] + ' size, so it was charged per ' + (S.unit === 'm' ? 'metre' : 'm²') + '.');
     Object.keys(S.items).forEach(it => {
       const k = kitOf[it], q = sh ? sh.byItem[it] : S.items[it].qty;
-      const c = linked ? {kind: 'catalogue', name: M.name, detail: M.detail, productId: M.productId, productRowId: M.productRowId, cost: M.cost, markup: M.markup} : {kind: 'oneoff', name: S.subject, cost: 0, markup: CFG.mkMat};
+      const lu = M.labour && (USERS.find(u => u.id === M.userId) || {id: M.userId, name: M.name});
+      const c = lu ? Object.assign({kind: 'labour', name: lu.name, userId: lu.id}, labourRate(lu)) : linked ? {kind: 'catalogue', name: M.name, detail: M.detail, productId: M.productId, productRowId: M.productRowId, cost: M.cost, markup: M.markup} : {kind: 'oneoff', name: S.subject, cost: 0, markup: CFG.mkMat};
       if (M.fixed) c.markupFixed = true;
       if (S.unit === 'm' && M.stock) c.lengthM = M.stock;
       Object.assign(c, {perKit: k.qty > 0 ? Math.round(q / k.qty * 10000) / 10000 : q, jobQty: Math.round(q * 10000) / 10000, takeoff: S.subject, from: 'bluebeam'});
+      if (!lu && S.unit !== 'ea') { c.used = Math.round(S.items[it].qty * 10000) / 10000; c.usedUnit = S.unit; }
       k.components.push(c);
     });
     if (sh && S.unit !== 'ea') out.push(S.subject + ': ' + f2(S.total) + ' ' + UNITS[S.unit][0] + ' → ' + f2(sh.buy) + ' ' + UNITS[S.unit][2] + (sh.buy === 1 ? '' : 's') + ' (' + Object.keys(sh.byItem).map(it => it + ' ' + f2(sh.byItem[it])).join(', ') + ')');
@@ -1093,7 +1184,7 @@ const BTX = JSON.parse($('btxTpl').textContent);
 const COLOURS = [[/\bshs\b/i, ['#1f4fc4', '#7fb0ff']], [/\brhs\b/i, ['#0b7a57', '#68d8b0']], [/\bchs\b|pipe|tube/i, ['#0f6f9e', '#8fd6f5']], [/\bea\b|\bua\b|angle/i, ['#c4500f', '#f8b27a']], [/flat|\bfl\b/i, ['#9a7300', '#f2d45c']], [/pfc|channel|\btfc\b/i, ['#5b2fb8', '#c2a8f7']], [/\bub\b|\buc\b|beam|column|\bwb\b/i, ['#6e3b22', '#d6a88e']], [/sheet|plate|\bpl\b|mesh/i, ['#374151', '#b8c0cc']]];
 const isGal = t => /\bgal|galv|\bhdg\b/i.test(t);
 const colourOf = t => (COLOURS.find(([re]) => re.test(t)) || [0, ['#b42318', '#f79c93']])[1][isGal(t) ? 1 : 0];
-const toolKind = r => SHEETISH.test(r.name + ' ' + r.detail) ? 'Area' : r.lengthM ? 'Polylength' : K.stockOf(r, 'm2') ? 'Area' : 'Count';
+const toolKind = r => /^laser\b/i.test(r.detail) ? 'Area' : SHEETISH.test(r.name + ' ' + r.detail) ? 'Area' : r.lengthM ? 'Polylength' : K.stockOf(r, 'm2') ? 'Area' : 'Count';
 const subjOf = r => (r.detail || r.name).trim();
 // Tool Subject without the stock length ("MS-SHS-50x50x3.0-Painted-8M" -> "MS-SHS-50x50x3.0-Painted"),
 // unless another catalogue row would then have the same Subject.
@@ -1111,7 +1202,7 @@ function renderBtx() {
   const f = families(), names = Object.keys(f).sort();
   const lens = PRODS.filter(p => !p.noRows && p.lengthM && toolKind(p) === 'Polylength'), lg = lens.filter(p => isGal(p.name + ' ' + p.detail)).length;
   const sheets = PRODS.filter(p => !p.noRows && SHEETISH.test(p.name + ' ' + p.detail)).length;
-  $('iBtxFam').innerHTML = names.length ? (lens.length ? `<option value="*mild">All mild steel lengths (${lens.length - lg} tools)</option><option value="*gal">All gal steel lengths (${lg} tools)</option>` : '') + (sheets ? `<option value="*sheet">All sheet and plate, area tools (${sheets} tools)</option>` : '') + names.map(n => `<option value="${esc(n)}">${esc(n)} (${f[n].length})</option>`).join('') : '<option value="">Sync the catalogue first</option>';
+  $('iBtxFam').innerHTML = names.length || USERS.length ? (lens.length ? `<option value="*mild">All mild steel lengths (${lens.length - lg} tools)</option><option value="*gal">All gal steel lengths (${lg} tools)</option>` : '') + (sheets ? `<option value="*sheet">All sheet and plate, area tools (${sheets} tools)</option>` : '') + (window.cwfNest ? `<option value="*laser">Laser estimate, area tools (${window.cwfNest.materials().reduce((t, m) => t + m.thick.length, 0)} tools)</option>` : '') + `<option value="*labour">Labour stamps (${USERS.filter(u => !/laser/i.test(u.name)).length} tools)</option>` + names.map(n => `<option value="${esc(n)}">${esc(n)} (${f[n].length})</option>`).join('') : '<option value="">Sync the catalogue first</option>';
 }
 async function zhex(str) {
   const bytes = new Uint8Array([...str].map(ch => { const c = ch.charCodeAt(0); return c < 256 ? c : 63; }));
@@ -1156,9 +1247,9 @@ async function makeBtx(title, rows) {
 }
 $('iBtx').onclick = async () => {
   const v = $('iBtxFam').value; if (!v) { setMsg('Sync the catalogue first.', true); return; }
-  const rows = (v === '*sheet' ? PRODS.filter(p => !p.noRows && SHEETISH.test(p.name + ' ' + p.detail)) : v[0] === '*' ? PRODS.filter(p => !p.noRows && p.lengthM && toolKind(p) === 'Polylength' && isGal(p.name + ' ' + p.detail) === (v === '*gal')) : families()[v] || []).slice().sort((a, b) => a.name.localeCompare(b.name) || a.detail.localeCompare(b.detail, undefined, {numeric: true}));
+  const rows = (v === '*laser' ? window.cwfNest.materials().flatMap(m => m.thick.map(t => ({name: 'Laser ' + m.name, detail: 'Laser - ' + m.name + ' ' + t + 'mm'}))) : v === '*labour' ? USERS.filter(u => !/laser/i.test(u.name)).map(u => ({name: 'Labour', detail: 'Labour - ' + u.name})) : v === '*sheet' ? PRODS.filter(p => !p.noRows && SHEETISH.test(p.name + ' ' + p.detail)) : v[0] === '*' ? PRODS.filter(p => !p.noRows && p.lengthM && toolKind(p) === 'Polylength' && isGal(p.name + ' ' + p.detail) === (v === '*gal')) : families()[v] || []).slice().sort((a, b) => a.name.localeCompare(b.name) || a.detail.localeCompare(b.detail, undefined, {numeric: true}));
   if (typeof CompressionStream === 'undefined') { setMsg('This browser cannot make the file. Use a current Chrome or Edge.', true); return; }
-  const title = 'CWF ' + (v === '*sheet' ? 'Sheet and Plate' : v === '*gal' ? 'Gal Steel' : v === '*mild' ? 'Mild Steel' : v.replace(/^(.*) · (Gal|Mild)$/, '$2 $1'));
+  const title = 'CWF ' + (v === '*laser' ? 'Laser estimate' : v === '*labour' ? 'Labour' : v === '*sheet' ? 'Sheet and Plate' : v === '*gal' ? 'Gal Steel' : v === '*mild' ? 'Mild Steel' : v.replace(/^(.*) · (Gal|Mild)$/, '$2 $1'));
   const xml = await makeBtx(title, rows);
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([xml], {type: 'application/xml'})); a.download = title.replace(/[^\w .-]+/g, '') + '.btx'; document.body.appendChild(a); a.click(); a.remove();
   const n = {Polylength: 0, Area: 0, Count: 0}; rows.forEach(r => n[toolKind(r)]++);
@@ -1168,7 +1259,7 @@ $('iBtx').onclick = async () => {
 // ---------- save / open ----------
 function cleanJob() {
   return {type: 'cwf-kit-job', v: 1, job: J.job || '', customer: J.customer, factoryQuote: J.factoryQuote, takeoff: J.takeoff || null,
-    kits: J.kits.map(k => ({id: k.id, item: k.item, text: k.text, qty: k.qty, components: k.components.map(c => { const o = Object.assign({}, c); delete o.src; return o; })}))};
+    kits: J.kits.map(k => ({id: k.id, item: k.item, text: k.text, qty: k.qty, finish: k.finish || '', components: k.components.map(c => { const o = Object.assign({}, c); delete o.src; return o; })}))};
 }
 async function saveText(filename, data) {
   try {
@@ -1243,6 +1334,8 @@ function problems() {
 $('iSend').onclick = async () => {
   const p = problems(); if (p.length) { msg(p.join('\n'), true); return; }
   if (CFG.test && !/^\s*TEST/i.test(J.customer.name)) { msg('Test mode is on, so quotes only go to customers whose name starts with TEST. Turn it off in "Factory connection and defaults" when you are ready for real customers.', true); return; }
+  const noLab = J.kits.filter(k => !k.components.some(c => c.kind === 'labour' && !/laser/i.test(c.name)));
+  if (noLab.length && !confirm(noLab.length + ' kit(s) have no fab or other labour: ' + noLab.map(k => k.item || K.firstLine(k.text) || 'unnamed').join(', ') + '.\nSend anyway?')) return;
   if (J.factoryQuote && !confirm('This job was already sent as Factory quote #' + (J.factoryQuote.number || '?') + '. Sending again makes a second draft quote. Send again?')) return;
   const P = K.jobPrice(J);
   if (!confirm('Create a draft quote in Factory for ' + J.customer.name + ' with ' + J.kits.length + ' kit(s), ' + fmt(P.total) + ' ex GST?')) return;
@@ -2052,10 +2145,19 @@ window.cwfNest = {
     last.lines.forEach(l => {
       const K2 = l.p.kit ? (kits[l.p.kit] = kits[l.p.kit] || {share: 0, secs: 0, parts: []}) : none;
       K2.share += Math.round(l.total * 1e6); K2.secs += l.secs || 0; K2.parts.push({name: l.p.name, qty: l.p.qty});
+      const M = MATS[l.g.material]; K2.kg = (K2.kg || 0) + (M ? l.p.area * l.g.thickness * 1e-9 * M.density * l.p.qty : 0); K2.m2 = (K2.m2 || 0) + l.p.area * 2 / 1e6 * l.p.qty;
     });
     return {total: Math.round(last.total * 1e6), secs: last.secs, kits, none, stale: nestDirty};
   },
-  refresh() { renderParts(); }
+  refresh() { renderParts(); },
+  // Rough laser cost for area markups: cut time from perimeter and pierces, material by weight.
+  materials() { return Object.keys(MATS).map(n => ({name: n, thick: MATS[n].table.map(r => r[0])})); },
+  estimate(matName, t, m2, perimM, pierces) {
+    const n = Object.keys(MATS).find(k => k.toLowerCase() === String(matName).toLowerCase()), M = n && MATS[n]; if (!M) return null;
+    const lk = C.lookup(M, t), secs = perimM / lk.speed * 60 + pierces * (lk.pierce + S.travelPerPierce);
+    const kg = m2 * t * 1e-3 * M.density;
+    return {secs: secs + (M.gas === 'N2' && S.laserRate > 0 ? S.n2PerMin * secs / 60 / S.laserRate * 3600 : 0), kg, matCost: kg * M.pricePerKg, material: n};
+  }
 };
 
 // ---------- nesting via worker ----------
