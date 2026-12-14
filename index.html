@@ -399,7 +399,7 @@ function KIT_CORE() {
       if (!u && !unitTxt && numOf(r.Count) > 0) { u = UNIT.count; val = numOf(r.Count); }
       if (!u) { warn.push('Row ' + (i + 2) + ' (' + subject + '): unit "' + (r['Measurement Unit'] || '') + '" is not a length, area or count, so it was left out.'); return; }
       const off = numOf(r.Off) > 0 ? numOf(r.Off) : 1;
-      const item = (r.Item || '').trim() || 'No item';
+      const item = (r.Item || '').trim() || String(r.Space || '').split('>').pop().trim() || 'No item';
       const key = subject.toLowerCase() + '|' + u[0];
       const S = subs[key] = subs[key] || {subject, unit: u[0], items: {}, total: 0, marks: 0};
       const q = val * u[1] * off;
@@ -1000,6 +1000,7 @@ function renderTake() {
   $('iTake').innerHTML = `<div class="tk"><h3>Bluebeam takeoff${T.file ? ': ' + esc(T.file) : ''}</h3>
     <p class="mut" style="font-size:13px;margin:0">Steel is totalled for the whole job, rounded up to full ${'lengths'} (or sheets), then shared across the kits in proportion to their metres. Matches are remembered for next time.</p>
     <div class="scroll"><table class="ct"><thead><tr><th>Subject and items</th><th class="num">Takeoff</th><th>Factory product</th><th>Stock size</th><th>Charge</th><th class="num">Buys</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <div class="irow" style="flex-wrap:wrap;gap:8px;margin-top:10px"><span class="mut">Items (rename to move every markup at once, same name merges):</span>${[...new Set(T.subjects.flatMap(S => Object.keys(S.items)))].sort((a, b) => a.localeCompare(b, undefined, {numeric: true})).map(it => `<input class="w-s" data-item="${esc(it)}" value="${it === 'No item' ? '' : esc(it)}" placeholder="No item" title="Markups with item ${esc(it)}" style="width:110px">`).join('')}</div>
     <div class="kacts"><button class="pri" id="iBBApply">Add takeoff to kits</button><button id="iBBClear">Clear takeoff</button></div></div>`;
 }
 function setMap(S, M) { S.map = M; if (M && M.productId) { const k = mapKey(S); BBMAP[k] = Object.assign({}, M); delete BBMAP[k].how; store('cwf-kit-bbmap', BBMAP); } autosave(); }
@@ -1008,7 +1009,16 @@ $('iTake').addEventListener('input', e => {
   const S = J.takeoff.subjects[+tr.dataset.s];
   if (t.dataset.t === 'prod') { if (S.map && S.map.productId) S.map = {how: 'none', stock: S.map.stock, exact: S.map.exact}; showPick(t, {}, r => { setMap(S, {productId: r.productId, productRowId: r.productRowId, name: r.name, detail: r.detail, cost: r.cost, markup: r.markup, fixed: !!r.fixed, stock: (S.map && S.map.stock) || K.stockOf(r, S.unit), exact: !!(S.map && S.map.exact), how: 'saved'}); renderTake(); }); }
 });
+function renameItem(from, to) {
+  to = to.trim() || 'No item'; if (to === from) return;
+  J.takeoff.subjects.forEach(S => {
+    const I = S.items[from]; if (!I) return; delete S.items[from];
+    const D = S.items[to] = S.items[to] || {qty: 0, maxOff: 0}; D.qty += I.qty; D.maxOff = Math.max(D.maxOff, I.maxOff);
+  });
+  autosave(); setTimeout(renderTake); // after the input's blur, so the table is not rebuilt under it
+}
 $('iTake').addEventListener('change', e => {
+  if (e.target.dataset && 'item' in e.target.dataset) { renameItem(e.target.dataset.item, e.target.value); return; }
   const t = e.target, tr = t.closest('tr[data-s]'); if (!tr) return;
   const S = J.takeoff.subjects[+tr.dataset.s]; S.map = S.map || {how: 'none'};
   if (t.dataset.t === 'stock') { S.map.stock = Number(t.value) || null; setMap(S, S.map); renderTake(); }
@@ -1072,19 +1082,21 @@ function applyTakeoff() {
 // Tools are copies of the sample tools dan exported from Revu (polylength, area, count),
 // with the Subject set to the catalogue row's description so a takeoff matches it exactly.
 const BTX = JSON.parse($('btxTpl').textContent);
-const COLOURS = [[/\bshs\b/i, '#1f5fd6'], [/\brhs\b/i, '#13a07a'], [/\bchs\b|pipe|tube/i, '#2a9bd1'], [/\bea\b|\bua\b|angle/i, '#e8772e'], [/flat|\bfl\b/i, '#c99700'], [/pfc|channel|\btfc\b/i, '#7a4fd6'], [/\bub\b|\buc\b|beam|column|\bwb\b/i, '#8a5a44'], [/sheet|plate|\bpl\b|mesh/i, '#6b7280']];
-const colourOf = t => (COLOURS.find(([re]) => re.test(t)) || [0, '#d92d20'])[1];
+// [mild, gal] colour per section family
+const COLOURS = [[/\bshs\b/i, ['#1f4fc4', '#7fb0ff']], [/\brhs\b/i, ['#0b7a57', '#68d8b0']], [/\bchs\b|pipe|tube/i, ['#0f6f9e', '#8fd6f5']], [/\bea\b|\bua\b|angle/i, ['#c4500f', '#f8b27a']], [/flat|\bfl\b/i, ['#9a7300', '#f2d45c']], [/pfc|channel|\btfc\b/i, ['#5b2fb8', '#c2a8f7']], [/\bub\b|\buc\b|beam|column|\bwb\b/i, ['#6e3b22', '#d6a88e']], [/sheet|plate|\bpl\b|mesh/i, ['#374151', '#b8c0cc']]];
+const isGal = t => /\bgal|galv|\bhdg\b/i.test(t);
+const colourOf = t => (COLOURS.find(([re]) => re.test(t)) || [0, ['#b42318', '#f79c93']])[1][isGal(t) ? 1 : 0];
 const toolKind = r => r.lengthM ? 'Polylength' : K.stockOf(r, 'm2') ? 'Area' : 'Count';
 const subjOf = r => (r.detail || r.name).trim();
 function families() {
   const f = {};
-  PRODS.filter(p => !p.noRows).forEach(p => { (f[p.name] = f[p.name] || []).push(p); });
+  PRODS.filter(p => !p.noRows).forEach(p => { const k = p.name + (isGal(p.name + ' ' + p.detail) ? ' · Gal' : ' · Mild'); (f[k] = f[k] || []).push(p); });
   return f;
 }
 function renderBtx() {
   const f = families(), names = Object.keys(f).sort();
-  const lens = PRODS.filter(p => !p.noRows && p.lengthM).length;
-  $('iBtxFam').innerHTML = names.length ? (lens ? `<option value="*len">All steel sold in lengths (${lens} tools)</option>` : '') + names.map(n => `<option value="${esc(n)}">${esc(n)} (${f[n].length})</option>`).join('') : '<option value="">Sync the catalogue first</option>';
+  const lens = PRODS.filter(p => !p.noRows && p.lengthM), lg = lens.filter(p => isGal(p.name + ' ' + p.detail)).length;
+  $('iBtxFam').innerHTML = names.length ? (lens.length ? `<option value="*mild">All mild steel lengths (${lens.length - lg} tools)</option><option value="*gal">All gal steel lengths (${lg} tools)</option>` : '') + names.map(n => `<option value="${esc(n)}">${esc(n)} (${f[n].length})</option>`).join('') : '<option value="">Sync the catalogue first</option>';
 }
 async function zhex(str) {
   const bytes = new Uint8Array([...str].map(ch => { const c = ch.charCodeAt(0); return c < 256 ? c : 63; }));
@@ -1093,8 +1105,8 @@ async function zhex(str) {
 }
 const pdfStr = t => String(t).replace(/[\\()]/g, '\\$&');
 const rid = () => Array.from({length: 16}, () => String.fromCharCode(65 + Math.floor(Math.random() * 26))).join('');
-// Short label for the Tool Chest Detail view, e.g. MS-SHS-65x65x1.6-Gal-8M -> SHS 65x65x1.6 Gal
-const labelOf = subj => { const t = String(subj).replace(/^MS[-\s]+/i, '').replace(/[-\s]+\d+(\.\d+)?\s*M$/i, '').replace(/-/g, ' ').trim(); return t || String(subj); };
+// Label = size only, e.g. MS-SHS-65x65x1.6-Gal-8M -> 65x65x1.6
+const labelOf = subj => { const m = String(subj).match(/\d+(\.\d+)?(\s*[x×]\s*\d+(\.\d+)?)+/i); return m ? m[0].replace(/\s+/g, '').replace(/×/g, 'x') : String(subj); };
 async function makeBtx(title, rows) {
   const items = [];
   for (let i = 0; i < rows.length; i++) {
@@ -1122,9 +1134,9 @@ async function makeBtx(title, rows) {
 }
 $('iBtx').onclick = async () => {
   const v = $('iBtxFam').value; if (!v) { setMsg('Sync the catalogue first.', true); return; }
-  const rows = (v === '*len' ? PRODS.filter(p => !p.noRows && p.lengthM) : families()[v] || []).slice().sort((a, b) => a.name.localeCompare(b.name) || a.detail.localeCompare(b.detail, undefined, {numeric: true}));
+  const rows = (v[0] === '*' ? PRODS.filter(p => !p.noRows && p.lengthM && isGal(p.name + ' ' + p.detail) === (v === '*gal')) : families()[v] || []).slice().sort((a, b) => a.name.localeCompare(b.name) || a.detail.localeCompare(b.detail, undefined, {numeric: true}));
   if (typeof CompressionStream === 'undefined') { setMsg('This browser cannot make the file. Use a current Chrome or Edge.', true); return; }
-  const title = 'CWF ' + (v === '*len' ? 'Steel' : v);
+  const title = 'CWF ' + (v === '*gal' ? 'Gal Steel' : v === '*mild' ? 'Mild Steel' : v.replace(/^(.*) · (Gal|Mild)$/, '$2 $1'));
   const xml = await makeBtx(title, rows);
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([xml], {type: 'application/xml'})); a.download = title.replace(/[^\w .-]+/g, '') + '.btx'; document.body.appendChild(a); a.click(); a.remove();
   const n = {Polylength: 0, Area: 0, Count: 0}; rows.forEach(r => n[toolKind(r)]++);
