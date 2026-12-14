@@ -1114,14 +1114,21 @@ async function zhex(str) {
 const pdfStr = t => String(t).replace(/[\\()]/g, '\\$&');
 const rid = () => Array.from({length: 16}, () => String.fromCharCode(65 + Math.floor(Math.random() * 26))).join('');
 // Label = size only, e.g. MS-SHS-65x65x1.6-Gal-8M -> 65x65x1.6
-const labelOf = subj => { const m = String(subj).match(/\d+(\.\d+)?(\s*[x×]\s*\d+(\.\d+)?)+/i); return m ? m[0].replace(/\s+/g, '').replace(/×/g, 'x') : String(subj); };
+// Label = section + size, e.g. MS-SHS-65x65x1.6-Gal-8M -> "SHS 65x65x1.6"; the section comes from the Subject, else the product name.
+const SECTION = /(?:^|[^a-z])(shs|rhs|chs|ea|ua|pfc|tfc|ub|uc|wb|fb|flat bar|flat|angle|pipe|sheet|plate|pl|rod|rb|sb|mesh)(?![a-z])/i;
+const labelOf = (subj, name) => {
+  const m = String(subj).match(/\d+(\.\d+)?(\s*[x×]\s*\d+(\.\d+)?)+/i); if (!m) return String(subj);
+  const sec = String(subj).match(SECTION) || String(name || '').match(SECTION);
+  const size = m[0].replace(/\s+/g, '').replace(/×/g, 'x'), t = sec ? sec[1] : '';
+  return (t ? (t.length <= 3 ? t.toUpperCase() : t[0].toUpperCase() + t.slice(1).toLowerCase()) + ' ' : '') + size;
+};
 async function makeBtx(title, rows) {
   const items = [];
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i], kind = toolKind(r), T = BTX[kind], hex = colourOf(r.name + ' ' + r.detail);
     const rgb = [1, 3, 5].map(j => +(parseInt(hex.substr(j, 2), 16) / 255).toFixed(4)).join(' ');
     const id = rid();
-    const fill = t => t.split('{{SUBJ}}').join(pdfStr(toolSubj(r))).split('{{LABEL}}').join(pdfStr(labelOf(subjOf(r)))).split('{{COLS}}').join('()'.repeat(11)).split('{{ID}}').join(id).split('{{HEX}}').join(hex.toUpperCase()).split('{{RGB}}').join(rgb);
+    const fill = t => t.split('{{SUBJ}}').join(pdfStr(toolSubj(r))).split('{{LABEL}}').join(pdfStr(labelOf(subjOf(r), r.name))).split('{{COLS}}').join('()'.repeat(11)).split('{{ID}}').join(id).split('{{HEX}}').join(hex.toUpperCase()).split('{{RGB}}').join(rgb);
     let data = fill(T.data);
     const m = data.match(/\nstream\n([\s\S]*)\nendstream/); if (m) data = data.replace(/\/Length \d+/, '/Length ' + m[1].length);
     items.push(`  <ToolChestItem Version="1">
