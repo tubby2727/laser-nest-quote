@@ -978,9 +978,13 @@ let BBMAP = load('cwf-kit-bbmap', {});
 const UNITS = {m: ['m', 'm lengths', 'length'], m2: ['m²', 'm² sheets', 'sheet'], ea: ['', '', 'each']};
 const mapKey = S => S.subject.toLowerCase() + '|' + S.unit;
 // Revu's own markup subjects (text, clouds, callouts, shapes) are left out of the quote unless a product is picked.
+// Labour stamps: Subject "Labour - Workshop Labour" (or a labour user's name), hours = count x Off.
+const labourOf = subj => { const m = String(subj).trim().match(/^labou?r\s*[-:–]\s*(.+)$/i), n = (m ? m[1] : subj).trim().toLowerCase();
+  return USERS.find(u => u.name.toLowerCase() === n) || (m ? USERS.find(u => u.name.toLowerCase().indexOf(n) >= 0 || n.indexOf(u.name.toLowerCase()) >= 0) : null) || null; };
 const NOT_QUOTE = /^(callout|text box|typewriter|note|cloud\+?|rectangle|ellipse|polygon|polyline|line|arrow|pen|highlight|sticky note|stamp|image|snapshot|architect|approved|draft|revised|void|hatch|dimension|leader)$/i;
 function autoMap(S) {
   if (BBMAP[mapKey(S)]) return Object.assign({}, BBMAP[mapKey(S)], {how: 'saved'});
+  const lab = labourOf(S.subject); if (lab && S.unit === 'ea') return {how: 'auto', labour: true, userId: lab.id, name: lab.name};
   if (NOT_QUOTE.test(S.subject.trim())) return {how: 'none', skip: true};
   const lc = S.subject.trim().toLowerCase(), tool = PRODS.filter(p => !p.noRows && toolSubj(p).toLowerCase() === lc);
   const hits = tool.length === 1 ? tool : K.matchSubject(S.subject, PRODS.filter(p => !p.noRows || S.unit === 'ea'));
@@ -993,12 +997,12 @@ function renderTake() {
   const T = J.takeoff;
   if (!T || !T.subjects.length) { $('iTake').innerHTML = ''; return; }
   const rows = T.subjects.map((S, i) => {
-    const M = S.map || {}, U = UNITS[S.unit], linked = !!M.productId;
+    const M = S.map || {}, U = UNITS[S.unit], linked = !!M.productId || !!M.labour;
     const sh = linked && (S.unit === 'ea' || M.stock > 0) ? K.shareStock(S, M.stock, M.exact) : null;
-    const buys = M.skip ? 'Left out' : !linked ? 'Pick a product' : S.unit === 'ea' ? f2(S.total) + ' each' : !(M.stock > 0) ? 'Enter the ' + U[2] + ' size' : f2(sh.buy) + ' × ' + f2(M.stock) + ' ' + U[1];
+    const buys = M.skip ? 'Left out' : M.labour ? f2(S.total) + ' h' : !linked ? 'Pick a product' : S.unit === 'ea' ? f2(S.total) + ' each' : !(M.stock > 0) ? 'Enter the ' + U[2] + ' size' : f2(sh.buy) + ' × ' + f2(M.stock) + ' ' + U[1];
     return `<tr data-s="${i}" class="${M.skip ? 'skip' : linked && sh ? '' : 'miss'}"><td><b>${esc(S.subject)}</b><small>${esc(Object.keys(S.items).join(', '))}</small></td>
       <td class="num">${f2(S.total)} ${U[0] || 'each'}</td>
-      <td class="nm"><input data-t="prod" autocomplete="off" value="${esc(linked ? M.name + (M.detail ? ' · ' + M.detail : '') : '')}" placeholder="${M.how === 'several' ? M.several + ' products match: pick one' : 'Search the catalogue'}">${M.how === 'auto' ? '<small>Matched by name: check it</small>' : M.how === 'saved' && linked ? '<small>Saved match</small>' : ''}</td>
+      <td class="nm">${M.labour ? `<b>Labour: ${esc(M.name)}</b><small>Hours = stamps × Off</small>` : `<input data-t="prod" autocomplete="off" value="${esc(linked ? M.name + (M.detail ? ' · ' + M.detail : '') : '')}" placeholder="${M.how === 'several' ? M.several + ' products match: pick one' : 'Search the catalogue'}">${M.how === 'auto' ? '<small>Matched by name: check it</small>' : M.how === 'saved' && linked ? '<small>Saved match</small>' : ''}`}</td>
       <td>${S.unit === 'ea' ? '' : `<input class="w-s" data-t="stock" type="number" step="any" min="0" value="${M.stock || ''}" placeholder="${S.unit === 'm' ? 'm' : 'm²'}" title="${S.unit === 'm' ? 'Metres per length' : 'm² per sheet'}">`}</td>
       <td><select data-t="exact">${S.unit === 'ea' ? '<option value="">Include</option>' : `<option value="">Full ${U[2]}s</option><option value="1"${M.exact && !M.skip ? ' selected' : ''}>Exact (stocked)</option>`}<option value="skip"${M.skip ? ' selected' : ''}>Leave out</option></select></td>
       <td class="num">${buys}</td></tr>`;
@@ -1055,7 +1059,7 @@ function applyTakeoff() {
   const T = J.takeoff; if (!T) return;
   const items = {};
   const use = T.subjects.filter(S => !(S.map && S.map.skip));
-  use.forEach(S => Object.keys(S.items).forEach(it => { items[it] = Math.max(items[it] || 0, S.items[it].maxOff); }));
+  use.forEach(S => Object.keys(S.items).forEach(it => { items[it] = Math.max(items[it] || 0, S.map && S.map.labour ? 1 : S.items[it].maxOff); }));
   const kitOf = {}, made = [];
   Object.keys(items).sort((a, b) => a.localeCompare(b, undefined, {numeric: true})).forEach(it => {
     let k = J.kits.find(k => (k.item || '').trim().toLowerCase() === it.toLowerCase());
@@ -1065,14 +1069,15 @@ function applyTakeoff() {
   J.kits.forEach(k => { k.components = k.components.filter(c => c.from !== 'bluebeam'); });
   const out = [], warn = [];
   use.forEach(S => {
-    const M = S.map || {}, linked = !!M.productId;
+    const M = S.map || {}, linked = !!M.productId || !!M.labour;
     const stockOK = S.unit === 'ea' || M.stock > 0;
     const sh = linked && stockOK ? K.shareStock(S, M.stock, M.exact) : null;
     if (!linked) warn.push(S.subject + ': no Factory product picked, added as a one-off line at $0.');
     else if (!stockOK) warn.push(S.subject + ': no ' + UNITS[S.unit][2] + ' size, so it was charged per ' + (S.unit === 'm' ? 'metre' : 'm²') + '.');
     Object.keys(S.items).forEach(it => {
       const k = kitOf[it], q = sh ? sh.byItem[it] : S.items[it].qty;
-      const c = linked ? {kind: 'catalogue', name: M.name, detail: M.detail, productId: M.productId, productRowId: M.productRowId, cost: M.cost, markup: M.markup} : {kind: 'oneoff', name: S.subject, cost: 0, markup: CFG.mkMat};
+      const lu = M.labour && (USERS.find(u => u.id === M.userId) || {id: M.userId, name: M.name});
+      const c = lu ? Object.assign({kind: 'labour', name: lu.name, userId: lu.id}, labourRate(lu)) : linked ? {kind: 'catalogue', name: M.name, detail: M.detail, productId: M.productId, productRowId: M.productRowId, cost: M.cost, markup: M.markup} : {kind: 'oneoff', name: S.subject, cost: 0, markup: CFG.mkMat};
       if (M.fixed) c.markupFixed = true;
       if (S.unit === 'm' && M.stock) c.lengthM = M.stock;
       Object.assign(c, {perKit: k.qty > 0 ? Math.round(q / k.qty * 10000) / 10000 : q, jobQty: Math.round(q * 10000) / 10000, takeoff: S.subject, from: 'bluebeam'});
@@ -1111,7 +1116,7 @@ function renderBtx() {
   const f = families(), names = Object.keys(f).sort();
   const lens = PRODS.filter(p => !p.noRows && p.lengthM && toolKind(p) === 'Polylength'), lg = lens.filter(p => isGal(p.name + ' ' + p.detail)).length;
   const sheets = PRODS.filter(p => !p.noRows && SHEETISH.test(p.name + ' ' + p.detail)).length;
-  $('iBtxFam').innerHTML = names.length ? (lens.length ? `<option value="*mild">All mild steel lengths (${lens.length - lg} tools)</option><option value="*gal">All gal steel lengths (${lg} tools)</option>` : '') + (sheets ? `<option value="*sheet">All sheet and plate, area tools (${sheets} tools)</option>` : '') + names.map(n => `<option value="${esc(n)}">${esc(n)} (${f[n].length})</option>`).join('') : '<option value="">Sync the catalogue first</option>';
+  $('iBtxFam').innerHTML = names.length || USERS.length ? (lens.length ? `<option value="*mild">All mild steel lengths (${lens.length - lg} tools)</option><option value="*gal">All gal steel lengths (${lg} tools)</option>` : '') + (sheets ? `<option value="*sheet">All sheet and plate, area tools (${sheets} tools)</option>` : '') + `<option value="*labour">Labour stamps (${USERS.filter(u => !/laser/i.test(u.name)).length} tools)</option>` + names.map(n => `<option value="${esc(n)}">${esc(n)} (${f[n].length})</option>`).join('') : '<option value="">Sync the catalogue first</option>';
 }
 async function zhex(str) {
   const bytes = new Uint8Array([...str].map(ch => { const c = ch.charCodeAt(0); return c < 256 ? c : 63; }));
@@ -1156,9 +1161,9 @@ async function makeBtx(title, rows) {
 }
 $('iBtx').onclick = async () => {
   const v = $('iBtxFam').value; if (!v) { setMsg('Sync the catalogue first.', true); return; }
-  const rows = (v === '*sheet' ? PRODS.filter(p => !p.noRows && SHEETISH.test(p.name + ' ' + p.detail)) : v[0] === '*' ? PRODS.filter(p => !p.noRows && p.lengthM && toolKind(p) === 'Polylength' && isGal(p.name + ' ' + p.detail) === (v === '*gal')) : families()[v] || []).slice().sort((a, b) => a.name.localeCompare(b.name) || a.detail.localeCompare(b.detail, undefined, {numeric: true}));
+  const rows = (v === '*labour' ? USERS.filter(u => !/laser/i.test(u.name)).map(u => ({name: 'Labour', detail: 'Labour - ' + u.name})) : v === '*sheet' ? PRODS.filter(p => !p.noRows && SHEETISH.test(p.name + ' ' + p.detail)) : v[0] === '*' ? PRODS.filter(p => !p.noRows && p.lengthM && toolKind(p) === 'Polylength' && isGal(p.name + ' ' + p.detail) === (v === '*gal')) : families()[v] || []).slice().sort((a, b) => a.name.localeCompare(b.name) || a.detail.localeCompare(b.detail, undefined, {numeric: true}));
   if (typeof CompressionStream === 'undefined') { setMsg('This browser cannot make the file. Use a current Chrome or Edge.', true); return; }
-  const title = 'CWF ' + (v === '*sheet' ? 'Sheet and Plate' : v === '*gal' ? 'Gal Steel' : v === '*mild' ? 'Mild Steel' : v.replace(/^(.*) · (Gal|Mild)$/, '$2 $1'));
+  const title = 'CWF ' + (v === '*labour' ? 'Labour' : v === '*sheet' ? 'Sheet and Plate' : v === '*gal' ? 'Gal Steel' : v === '*mild' ? 'Mild Steel' : v.replace(/^(.*) · (Gal|Mild)$/, '$2 $1'));
   const xml = await makeBtx(title, rows);
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([xml], {type: 'application/xml'})); a.download = title.replace(/[^\w .-]+/g, '') + '.btx'; document.body.appendChild(a); a.click(); a.remove();
   const n = {Polylength: 0, Area: 0, Count: 0}; rows.forEach(r => n[toolKind(r)]++);
@@ -1243,6 +1248,8 @@ function problems() {
 $('iSend').onclick = async () => {
   const p = problems(); if (p.length) { msg(p.join('\n'), true); return; }
   if (CFG.test && !/^\s*TEST/i.test(J.customer.name)) { msg('Test mode is on, so quotes only go to customers whose name starts with TEST. Turn it off in "Factory connection and defaults" when you are ready for real customers.', true); return; }
+  const noLab = J.kits.filter(k => !k.components.some(c => c.kind === 'labour' && !/laser/i.test(c.name)));
+  if (noLab.length && !confirm(noLab.length + ' kit(s) have no fab or other labour: ' + noLab.map(k => k.item || K.firstLine(k.text) || 'unnamed').join(', ') + '.\nSend anyway?')) return;
   if (J.factoryQuote && !confirm('This job was already sent as Factory quote #' + (J.factoryQuote.number || '?') + '. Sending again makes a second draft quote. Send again?')) return;
   const P = K.jobPrice(J);
   if (!confirm('Create a draft quote in Factory for ' + J.customer.name + ' with ' + J.kits.length + ' kit(s), ' + fmt(P.total) + ' ex GST?')) return;
