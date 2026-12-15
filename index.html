@@ -1131,12 +1131,12 @@ function laserEstLines(S, M, kitOf, out, warn) {
   if (!N || !N.estimate(M.material, M.thick, 1, 1, 1)) { warn.push(S.subject + ': no laser material called "' + M.material + '" on the Laser nest tab, so it was left out.'); return; }
   const use = Math.min(100, Math.max(10, CFG.laserUse || 75)) / 100;
   Object.keys(S.items).forEach(it => {
-    const k = kitOf[it], I = S.items[it], E = N.estimate(M.material, M.thick, I.qty, I.perim || 0, I.n || 1);
+    const k = kitOf[it], I = S.items[it], E = N.estimate(M.material, M.thick, I.qty, I.perim || 0, I.n || 1, use);
     const per = v => k.qty > 0 ? Math.round(v / k.qty * 10000) / 10000 : v, hrsAll = E.secs / 3600, mat = E.matCost / use;
     if (!I.perim) warn.push(S.subject + ' (' + it + '): no perimeter in the CSV, so cutting time is missing. Add the Length column to the export.');
     k.components.push(Object.assign({kind: 'labour', name: u.name, userId: u.id, perKit: per(hrsAll), jobQty: Math.round(hrsAll * 10000) / 10000}, labourRate(u), {takeoff: S.subject, from: 'bluebeam'}));
     k.components.push({kind: 'oneoff', name: 'Laser cut parts estimate: ' + E.material + ' ' + M.thick + ' mm, m²', perKit: per(I.qty), jobQty: Math.round(I.qty * 10000) / 10000, cost: I.qty > 0 ? Math.round(mat / I.qty * 10000) / 10000 : 0, markup: CFG.mkMat, kgKit: Math.round(E.kg * 1000) / 1000, m2Kit: Math.round(I.qty * 2 * 1000) / 1000, takeoff: S.subject, from: 'bluebeam'});
-    out.push(S.subject + ' (' + it + '): ' + f2(I.qty) + ' m², ' + f2(I.perim || 0) + ' m cut, ' + f2(hrsAll * 60) + ' min on the laser, material $' + f2(mat) + ' at ' + Math.round(use * 100) + '% sheet use');
+    out.push(S.subject + ' (' + it + '): ' + f2(I.qty) + ' m², ' + f2(I.perim || 0) + ' m cut at ' + f2(E.speed) + ' m/min = ' + f2(E.cutS / 60) + ' min, plus ' + f2(E.handS / 60) + ' min loading ' + f2(E.sheets) + ' sheets; material ' + f2(E.kg) + ' kg × $' + f2(E.perKg) + '/kg ÷ ' + Math.round(use * 100) + '% sheet use = $' + f2(mat));
   });
 }
 function applyTakeoff() {
@@ -2152,11 +2152,12 @@ window.cwfNest = {
   refresh() { renderParts(); },
   // Rough laser cost for area markups: cut time from perimeter and pierces, material by weight.
   materials() { return Object.keys(MATS).map(n => ({name: n, thick: MATS[n].table.map(r => r[0])})); },
-  estimate(matName, t, m2, perimM, pierces) {
+  estimate(matName, t, m2, perimM, pierces, use) {
     const n = Object.keys(MATS).find(k => k.toLowerCase() === String(matName).toLowerCase()), M = n && MATS[n]; if (!M) return null;
-    const lk = C.lookup(M, t), secs = perimM / lk.speed * 60 + pierces * (lk.pierce + S.travelPerPierce);
+    const lk = C.lookup(M, t), cutS = perimM / lk.speed * 60 + pierces * (lk.pierce + S.travelPerPierce);
+    const sheets = m2 / (use || 1) / (SHEETS[0].L * SHEETS[0].W / 1e6), handS = sheets * S.sheetHandlingMin * 60, secs = cutS + handS;
     const kg = m2 * t * 1e-3 * M.density;
-    return {secs: secs + (M.gas === 'N2' && S.laserRate > 0 ? S.n2PerMin * secs / 60 / S.laserRate * 3600 : 0), kg, matCost: kg * M.pricePerKg, material: n};
+    return {secs: secs + (M.gas === 'N2' && S.laserRate > 0 ? S.n2PerMin * cutS / 60 / S.laserRate * 3600 : 0), cutS, handS, sheets, speed: lk.speed, kg, perKg: M.pricePerKg, matCost: kg * M.pricePerKg, material: n};
   }
 };
 
